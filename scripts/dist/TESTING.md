@@ -1,0 +1,435 @@
+# Kraxwire manual test script (Windows 10/11 x64)
+
+Run the steps in order on a test PC or VM, signed in as an administrator. Every step has the
+exact commands and a **Pass** condition. The column "In development" says whether the check
+already passed on the developer's Windows 11 VM (with evidence in `progress.md`) or is still
+**pending** a Windows run. Pending checks are mainly the shared-VM-deferred ones, and those
+Wine cannot test.
+
+Steps 7–10 and 13 change networking for the whole machine. Do them only on a machine nobody
+else is using, and arm the **safety net** (step 0.3) first.
+
+| Step | Covers | In development |
+|---|---|---|
+| 1 | Package integrity, system-DLL imports | verified (Linux objdump, M11) |
+| 2 | Install, service, logon task, shortcut | pending (scripts new in M11) |
+| 3 | Pipes and elevation (View vs Ctl) | verified M4 |
+| 4 | Graph shows curl within ~2 s | verified with kraxctl M6; GUI pending |
+| 5 | Usage within ±10 % of adapter counters | verified M6 (≈5 %) |
+| 6 | History survives service restart and reboot | verified M6 (restart + cold boot) |
+| 7 | Block / unblock curl (GUI and kraxctl) | kraxctl verified M7; GUI pending |
+| 8 | Blocked while the service is stopped (fail-closed) | verified M7 |
+| 9 | Ask to Connect: popup, Allow, Block, stacking, one alert per prompt (A5) | kraxctl verified M7; popup + A5 pending |
+| 10 | Block All: loopback works, rules restored | verified M7 |
+| 11 | Off and Reset | verified M7 |
+| 12 | Alerts A1, A2, A3, hosts, type toggle, snooze | verified M8 |
+| 13 | Connectivity lost/restored (A4) | pending |
+| 14 | Toasts on real Windows | pending |
+| 15 | Tray icon, menu and clicks | pending (Wine does not deliver tray clicks) |
+| 16 | GUI renderer on the target (glow / wgpu) | pending |
+| 17 | Read-only GUI (not elevated) | pending (demo verified) |
+| 18 | Start the service from the GUI | pending (Wine banner verified) |
+| 19 | Start with Windows | pending |
+| 20 | Rules and blocking survive a reboot | pending |
+| 21 | Uninstall leaves no WFP objects | verified M7 (`kraxwire-service uninstall`); `uninstall.ps1` pending |
+| 22 | System monitors A7–A12 (DNS, proxy, ARP, adapters, RDP, firewall state) | unit tests only; Windows run pending |
+
+## 0. Preparation
+
+0.1 Open **PowerShell as administrator** and stay in it, unless a step says otherwise:
+
+```powershell
+$K = "C:\Program Files\Kraxwire"
+$env:Path += ";$K"
+mkdir C:\KraxTest -Force | Out-Null; cd C:\KraxTest
+```
+
+0.2 Find the program your remote session depends on (RDP: `svchost.exe`, which is already
+essential; SSH: `C:\Windows\System32\OpenSSH\sshd.exe`; other tools: their exe). Step 10
+adds it to the essentials list.
+
+0.3 **Safety net** (before steps 7–10 and 13). This one-shot task runs as SYSTEM in 5 minutes and
+puts the firewall back to Click to Block with the adapter enabled, even if you lose the session:
+
+```powershell
+function Arm-SafetyNet([int]$Minutes = 5) {
+  $cmd = "& '$K\kraxctl.exe' --pipe ctl mode click; & '$K\kraxctl.exe' --pipe ctl firewall on; " +
+         "Get-NetAdapter | Where-Object Status -eq 'Disabled' | Enable-NetAdapter -Confirm:`$false"
+  $a = New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -Command `"$cmd`""
+  $t = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes($Minutes)
+  Register-ScheduledTask KraxwireTestSafetyNet -Action $a -Trigger $t -User SYSTEM -RunLevel Highest -Force | Out-Null
+  "safety net armed for $((Get-Date).AddMinutes($Minutes).ToString('HH:mm:ss'))"
+}
+function Disarm-SafetyNet { Unregister-ScheduledTask KraxwireTestSafetyNet -Confirm:$false -ErrorAction SilentlyContinue }
+```
+
+If something goes badly wrong, this always restores network access:
+`kraxwire-service stop; kraxwire-service wfp-cleanup`.
+
+## 1. Package integrity
+
+```powershell
+cd <the dist folder>
+Get-Content SHA256SUMS.txt | ForEach-Object {
+  $h, $f = $_ -split '\s+', 2; $f = $f.TrimStart('*')
+  "{0}  {1}" -f ((Get-FileHash $f -Algorithm SHA256).Hash.ToLower() -eq $h), $f }
+```
+
+**Pass**: every line starts with `True`. (Imports: `x86_64-w64-mingw32-objdump -p` lists only
+Windows system DLLs; `build-dist.sh` checks this.)
+
+## 2. Install
+
+Double-click `install.cmd` and confirm UAC (or `.\install.ps1` in the admin prompt).
+
+```powershell
+Get-Service KraxwireSvc | Format-List Name, Status, StartType
+(Get-CimInstance Win32_Service -Filter "Name='KraxwireSvc'").PathName
+Get-ScheduledTask -TaskName 'Kraxwire GUI' | Select-Object TaskName, State, @{n='RunLevel';e={$_.Principal.RunLevel}}
+Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Kraxwire.lnk"
+kraxwire-service status
+```
+
+**Pass**: the service is Running and Automatic, with path `"C:\Program Files\Kraxwire\kraxwire-service.exe" --service`;
+the task exists with RunLevel `Highest`; the shortcut exists; `status` prints `firewall on (wfp (N filters))`
+and `capture: etw (…)`; the Kraxwire window opened and a Kraxwire icon is in the notification area.
+
+## 3. Pipes and elevation
+
+```powershell
+kraxctl status                                  # view pipe, works
+runas /trustlevel:0x20000 "cmd /c `"$K\kraxctl.exe`" status > C:\KraxTest\view.txt 2>&1"
+runas /trustlevel:0x20000 "cmd /c `"$K\kraxctl.exe`" mode click > C:\KraxTest\ctl.txt 2>&1 & echo %errorlevel% >> C:\KraxTest\ctl.txt"
+Get-Content C:\KraxTest\view.txt, C:\KraxTest\ctl.txt
+```
+
+**Pass**: the basic-user `status` prints the JSON status (`"pipe_kind": "View"`); the basic-user
+`mode click` is denied (message "control pipe … access denied" / "refused", exit code 2 or 3).
+
+## 4. Graph shows curl within about 2 s
+
+1. Open Kraxwire → **Graph**, scale **5 Minutes**.
+2. In the admin prompt: `kraxctl live --seconds 15` in one window, and in a second window
+   `curl.exe -o NUL https://proof.ovh.net/files/100Mb.dat`.
+
+**Pass**: within 2 s of the download starting, `kraxctl live` shows `c:\windows\system32\curl.exe` as
+the top app and the graph shows an incoming (amber) area. `curl.exe` is listed in **Active now** and in
+the Apps list on the left, and hovering the peak lists curl.exe in the bubble.
+
+## 5. Usage within ±10 % of the adapter counters
+
+```powershell
+while ((Get-Date).Second -ne 0) { Start-Sleep -Milliseconds 200 }
+$from = [DateTimeOffset]::Now.ToUnixTimeSeconds(); $to = $from + 120
+curl.exe -s -o NUL https://proof.ovh.net/files/100Mb.dat
+while ([DateTimeOffset]::Now.ToUnixTimeSeconds() -lt $to + 35) { Start-Sleep 1 }
+kraxctl usage --since $from --until $to --net wan
+kraxctl adapters --since $from --until $to
+```
+
+**Pass**: the `usage` "in" total and the adapter `bytes_in` differ by at most 10 %.
+(Development: 100.1 MB stored vs 105,354,859 B on the adapter, ≈5 %.)
+
+## 6. History survives a restart
+
+```powershell
+kraxctl usage --since $from --until $to | Select-Object -First 2
+kraxwire-service stop; kraxwire-service start
+kraxctl usage --since $from --until $to | Select-Object -First 2
+```
+
+**Pass**: both outputs are identical. Reboot the PC, run the same `usage` command, and the output is
+still identical (step 20 combines this with rule persistence).
+
+## 7. Block and unblock curl
+
+```powershell
+Arm-SafetyNet
+curl.exe -s -o NUL -w "%{http_code}`n" --max-time 8 https://example.com        # 200
+```
+
+In the app: **Firewall** → find `curl.exe` (All apps, or search "curl") → click **OUT** (it turns red).
+
+```powershell
+curl.exe -s -o NUL -w "%{http_code}`n" --max-time 8 https://example.com; $LASTEXITCODE   # 000 / 7
+```
+
+Click **OUT** again (grey), run curl again → `200`. Repeat with kraxctl:
+
+```powershell
+kraxctl rule block C:\Windows\System32\curl.exe out ; curl.exe -s -o NUL --max-time 8 https://example.com; $LASTEXITCODE
+kraxctl rule remove C:\Windows\System32\curl.exe   ; curl.exe -s -o NUL --max-time 8 https://example.com; $LASTEXITCODE
+Disarm-SafetyNet
+```
+
+**Pass**: exit code 7 (couldn't connect) while blocked, 0 / HTTP 200 after unblocking, for both the
+GUI switch and kraxctl. The status column shows "Outgoing blocked" while blocked.
+
+## 8. Blocked while the service is stopped
+
+```powershell
+Arm-SafetyNet
+kraxctl rule block C:\Windows\System32\curl.exe out
+kraxwire-service stop
+curl.exe -s -o NUL --max-time 8 https://example.com; $LASTEXITCODE        # 7
+kraxwire-service start
+curl.exe -s -o NUL --max-time 8 https://example.com; $LASTEXITCODE        # 7
+kraxctl rule remove C:\Windows\System32\curl.exe; Disarm-SafetyNet
+```
+
+**Pass**: exit code 7 both while stopped and after the restart. `service.log` shows `WFP reconciled: … 0 removed`.
+
+## 9. Ask to Connect (prompt, Allow, Block, stacking, A5)
+
+```powershell
+Arm-SafetyNet 8
+Copy-Item C:\Windows\System32\curl.exe C:\KraxTest\curl_a.exe
+Copy-Item C:\Windows\System32\curl.exe C:\KraxTest\curl_b.exe
+Copy-Item C:\Windows\System32\curl.exe C:\KraxTest\curl_c.exe
+kraxctl mode ask
+```
+
+9.1 Close the main window (it hides to the tray). Then `C:\KraxTest\curl_a.exe -s -o NUL --max-time 5 https://example.com`.
+**Pass**: exit code 7, and within about 2 s a **connection prompt** appears at the bottom right even though
+the main window is hidden. It shows "Outgoing Connection", `curl_a.exe` with its icon, the publisher, the
+path, "To example.com" (or the IP), IP:443, and Allow / Block / Ask later plus "Remember my choice".
+It has no taskbar button.
+
+9.2 Run `curl_b.exe` and `curl_c.exe` the same way. **Pass**: the prompt shows "1 of 3", and ‹ › switches
+between them.
+
+9.3 For curl_a click **Allow** (Remember ticked), then run `curl_a.exe` again. **Pass**: HTTP 200.
+`kraxctl rules` shows curl_a with `out Allow, origin Ask`.
+
+9.4 For curl_b click **Block** (Remember ticked), then run it twice. **Pass**: exit code 7 both times and
+**no new prompt** for curl_b.
+
+9.5 For curl_c click **Ask later**. **Pass**: it stays blocked and no prompt appears for 10 minutes.
+
+9.6 (A5)
+```powershell
+Copy-Item C:\Windows\System32\curl.exe C:\KraxTest\curl_d.exe
+1..3 | % { C:\KraxTest\curl_d.exe -s -o NUL --max-time 5 https://example.com; Start-Sleep 1 }
+kraxctl ask
+kraxctl alerts --type ask --limit 3
+```
+**Pass**: one queue entry for curl_d with `attempts` 3, and exactly **one** "Outgoing connection" alert for curl_d.
+
+```powershell
+kraxctl mode click
+foreach ($n in 'a','b','c','d') { kraxctl rule remove "C:\KraxTest\curl_$n.exe" }
+Disarm-SafetyNet
+```
+
+## 10. Block All
+
+```powershell
+Arm-SafetyNet
+$before = kraxctl rules | Out-String
+kraxctl essentials system "$env:SystemRoot\system32\svchost.exe" C:\Windows\System32\OpenSSH\sshd.exe   # + your remote tool (0.2)
+$job = Start-Job { $l=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,18081); $l.Start()
+  for($i=0;$i -lt 3;$i++){ $c=$l.AcceptTcpClient(); $s=$c.GetStream(); $b=[byte[]]::new(1024); [void]$s.Read($b,0,1024)
+  $r=[Text.Encoding]::ASCII.GetBytes("HTTP/1.0 200 OK`r`nContent-Length: 2`r`n`r`nok"); $s.Write($r,0,$r.Length); $c.Close() }; $l.Stop() }
+kraxctl mode blockall
+curl.exe -s -o NUL --max-time 8 https://example.com; $LASTEXITCODE                       # 7
+curl.exe -s -o NUL -w "%{http_code}`n" --max-time 8 http://127.0.0.1:18081/             # 200
+Resolve-DnsName example.com -DnsOnly | Select-Object -First 1                            # resolves
+```
+
+From another machine, open a new remote session (RDP/SSH). **Pass**: it works. The tray icon turns red and the
+top bar shows "Firewall: Block All".
+
+```powershell
+kraxctl mode click
+$after = kraxctl rules | Out-String
+kraxctl essentials system "$env:SystemRoot\system32\svchost.exe"
+Stop-Job $job; Remove-Job $job -Force; Disarm-SafetyNet
+($before -replace '"essentials"[^\]]*\]','') -eq ($after -replace '"essentials"[^\]]*\]','')
+```
+
+**Pass**: external curl exit 7, loopback HTTP 200, DNS resolves, the remote session survives, and the last
+line prints `True` (the rule list is identical before and after).
+
+## 11. Off and Reset
+
+```powershell
+Arm-SafetyNet
+kraxctl rule block C:\Windows\System32\curl.exe out
+kraxctl firewall off ; curl.exe -s -o NUL --max-time 8 https://example.com; $LASTEXITCODE   # 0
+kraxctl firewall on  ; curl.exe -s -o NUL --max-time 8 https://example.com; $LASTEXITCODE   # 7
+kraxctl reset        ; curl.exe -s -o NUL --max-time 8 https://example.com; $LASTEXITCODE   # 0
+(kraxctl rules | ConvertFrom-Json).rules.Count                                               # 0
+Disarm-SafetyNet
+```
+
+**Pass**: as in the comments. In the app, **FIREWALL OFF** shows "The firewall is off…".
+
+## 12. Alerts
+
+```powershell
+kraxctl settings debounce 5
+# A1 new app
+$e = "C:\KraxTest\a1_$(Get-Date -Format HHmmss).exe"; Copy-Item C:\Windows\System32\curl.exe $e
+& $e -s -o NUL https://example.com; Start-Sleep 5; kraxctl alerts --type new-app --limit 2
+# A2 executable changed (wait for the 60 s re-check)
+Start-Sleep 62; $fs=[IO.File]::Open($e,'Append'); $fs.Write([byte[]]::new(64),0,64); $fs.Close()
+& $e -s -o NUL https://example.com; Start-Sleep 5; kraxctl alerts --type app-changed --limit 3
+# A6 hosts, with the type off and on
+$h="$env:SystemRoot\System32\drivers\etc\hosts"; $orig=[IO.File]::ReadAllBytes($h)
+kraxctl settings alert hosts off; Add-Content $h "`r`n# kraxwire test"; Start-Sleep 7; [IO.File]::WriteAllBytes($h,$orig); Start-Sleep 7
+kraxctl alerts --type hosts --limit 5
+kraxctl settings alert hosts on;  Add-Content $h "`r`n# kraxwire test"; Start-Sleep 7; [IO.File]::WriteAllBytes($h,$orig); Start-Sleep 7
+kraxctl alerts --type hosts --limit 5
+# A3 data plan
+kraxctl settings plan 1MB --period day; Start-Sleep 13; kraxctl alerts --type data-plan --limit 4
+curl.exe -s -o NUL https://proof.ovh.net/files/1Mb.dat; Start-Sleep 13; kraxctl alerts --type data-plan --limit 4
+kraxctl settings plan off
+```
+
+**Pass**:
+- A1: "… initiated its first network connection to example.com" for the a1_ exe.
+- A2: "executable changed" and "is no longer signed".
+- Hosts: no new alert while the type is off; two new alerts (edit and revert) when it is on.
+- A3: one "Nearing traffic limit" (75 %) and one "Traffic limit reached" (100 %), not repeated after more traffic.
+
+## 13. Connectivity lost and restored (A4)
+
+This cuts the network for about 20 s, so arm the safety net, which also re-enables disabled adapters. A remote
+session drops and reconnects; run it from the console if you can. On the developer VM:
+`scripts\vm\alerts-test-connectivity.ps1`, then after about 60 s `alerts-test-connectivity-check.ps1`.
+
+```powershell
+Arm-SafetyNet 3
+$nic = (Get-NetAdapter | Where-Object Status -eq 'Up' | Select-Object -First 1).Name
+Disable-NetAdapter -Name $nic -Confirm:$false; Start-Sleep 20; Enable-NetAdapter -Name $nic -Confirm:$false
+Start-Sleep 30
+kraxctl alerts --type internet --limit 4
+Disarm-SafetyNet
+```
+
+**Pass**: one "Internet connection was lost." and one "Internet connection now available." alert (Logs severity),
+each a few seconds (the debounce) after the change. Device-list alerts for the adapter may appear as well.
+
+## 14. Toasts on real Windows
+
+1. Settings → Notifications: popups on, duration 8 s, not snoozed.
+2. Edit and revert the hosts file as in step 12.
+
+**Pass**:
+- A "System file changed" popup appears bottom-right, above the taskbar. It is always on top, has no taskbar button and doesn't take focus.
+- It disappears after about 8 s; hovering keeps it.
+- Clicking it opens the main window on **Alerts** and marks the alert read.
+- More than three alerts stack three high and the rest follow.
+
+3. Tray → Snooze alerts → 1 hour, then edit and revert hosts again. **Pass**: no popup, but the alerts are in the list (unread).
+   Tray → Snooze alerts → Off.
+
+## 15. Tray icon, menu and clicks
+
+**Pass for each**:
+- The icon is a green graph line. It shows a red dot with unread alerts, turns grey with the firewall off (`kraxctl firewall off`) and red in Block All. The tooltip names the mode and the unread count.
+- Right-click opens: Show/Hide Kraxwire, Firewall ▸ (On, Off, Click to Block, Ask to Connect, Block All; the current ones are ticked), Snooze alerts ▸ (1 hour … 1 month, Off), Pause recording, Settings…, Exit.
+- Firewall ▸ Ask to Connect switches the mode (top bar and `kraxctl status`). Switch back with Click to Block.
+- Pause recording: `kraxctl settings` shows `"incognito": true`, the graph stays live, and no new usage is stored during that time. Untick it again.
+- Settings… opens the Settings page.
+- Left-click the icon: the hidden window reappears. Closing the window (✕) hides it again; the process keeps running.
+- Exit closes the app (the service keeps running: `kraxwire-service status`).
+- If the icon does not react: `set KRAXWIRE_DEBUG_TRAY=1`, start `kraxwire.exe` from that prompt, click, and check `%TEMP%\kraxwire-tray.log`.
+
+## 16. Renderer
+
+Start `kraxwire.exe` (glow, the default), then `kraxwire.exe --renderer wgpu`.
+**Pass**: both draw the full UI; the status bar names the renderer. If one fails it falls back to the other
+(log line "retrying with …"). Note which one works on the target.
+
+## 17. Read-only GUI
+
+Exit the app (tray → Exit). Start a non-elevated copy: `runas /trustlevel:0x20000 "C:\Program Files\Kraxwire\kraxwire.exe"`.
+**Pass**: a yellow "Read-only" banner with **Restart as administrator**; Settings controls are disabled; firewall
+switches are refused with a message. With step 9's setup, the prompt shows "Restart as administrator" instead of the buttons.
+
+## 18. Start the service from the app
+
+`kraxwire-service stop`, then look at the app. **Pass**: "Service offline" and a "The Kraxwire service is not running"
+banner. Click **Start service** and confirm UAC. **Pass**: the service runs (`Get-Service KraxwireSvc`) and the banner disappears.
+
+## 19. Start with Windows
+
+Settings → General → untick and tick **Start with Windows**, checking `Get-ScheduledTask 'Kraxwire GUI'` each time
+(gone / present). Sign out and back in. **Pass**: the app starts minimised to the tray, elevated (no Read-only banner when opened).
+
+## 20. Reboot persistence
+
+```powershell
+kraxctl rule block C:\Windows\System32\curl.exe out
+kraxctl usage --last 1d | Select-Object -First 1
+Restart-Computer
+# after the reboot, in an admin prompt:
+curl.exe -s -o NUL --max-time 8 https://example.com; $LASTEXITCODE        # 7
+kraxctl rules; kraxctl usage --last 1d | Select-Object -First 1
+kraxctl rule remove C:\Windows\System32\curl.exe
+```
+
+**Pass**: curl is still blocked after the reboot, the rule is listed, the usage total is at least the value from before
+the reboot, and the app was started at logon (step 19).
+
+## 21. Uninstall
+
+Double-click `uninstall.cmd` (or `"$K\uninstall.ps1"`; add `-Purge` to delete the data).
+
+```powershell
+Get-Service KraxwireSvc -ErrorAction SilentlyContinue                 # nothing
+Get-ScheduledTask 'Kraxwire GUI' -ErrorAction SilentlyContinue        # nothing
+netsh wfp show filters file=C:\KraxTest\filters.xml | Out-Null
+netsh wfp show state   file=C:\KraxTest\state.xml   | Out-Null
+Select-String -Path C:\KraxTest\filters.xml, C:\KraxTest\state.xml `
+  -Pattern '3f067226-eb38-445c-b77b-865aaa5347d7|4ee69159-2c21-4fab-b156-307ea01e02e0|Kraxwire' | Measure-Object
+Test-Path "C:\Program Files\Kraxwire"; Test-Path "$env:ProgramData\Kraxwire"
+```
+
+**Pass**: the uninstaller ends with "Kraxwire is uninstalled (no service, no WFP provider/sublayer/filters left)"; no
+service and no task; the `Select-String` count is **0**; the program folder is gone; the data folder is gone only with
+`-Purge`. Finally remove `C:\KraxTest`.
+
+## 22. System monitors (A7–A12)
+
+These change system settings for a few seconds and then revert them; arm the safety net. They
+were not run on the developer VM because each one is a VM-wide change; the diff logic is
+covered by unit tests (`a7_…` to `a12_…`).
+
+```powershell
+Arm-SafetyNet
+$if  = (Get-NetAdapter | Where-Object Status -eq 'Up' | Select-Object -First 1).Name
+$ifx = (Get-NetAdapter -Name $if).ifIndex
+# A7 DNS servers
+$old = (Get-DnsClientServerAddress -InterfaceAlias $if -AddressFamily IPv4).ServerAddresses
+Set-DnsClientServerAddress -InterfaceAlias $if -ServerAddresses 1.1.1.1; Start-Sleep 8
+if ($old) { Set-DnsClientServerAddress -InterfaceAlias $if -ServerAddresses $old } else { Set-DnsClientServerAddress -InterfaceAlias $if -ResetServerAddresses }
+Start-Sleep 8; kraxctl alerts --type dns --limit 3
+# A8 proxy (WinHTTP)
+netsh winhttp set proxy 10.255.255.1:3128; Start-Sleep 8; netsh winhttp reset proxy; Start-Sleep 8
+kraxctl alerts --type proxy --limit 3
+# A9 ARP: a static neighbour on an UNUSED address of your LAN, then a different MAC for it
+$ip = '192.168.1.250'   # change to an unused address in your subnet
+New-NetNeighbor -InterfaceIndex $ifx -IPAddress $ip -LinkLayerAddress '02-00-00-00-00-01' -State Permanent | Out-Null; Start-Sleep 8
+Remove-NetNeighbor -InterfaceIndex $ifx -IPAddress $ip -Confirm:$false
+New-NetNeighbor -InterfaceIndex $ifx -IPAddress $ip -LinkLayerAddress '02-00-00-00-00-02' -State Permanent | Out-Null; Start-Sleep 8
+Remove-NetNeighbor -InterfaceIndex $ifx -IPAddress $ip -Confirm:$false
+kraxctl alerts --type arp --limit 3
+# A12 Windows Firewall profile
+Set-NetFirewallProfile -Profile Public -Enabled False; Start-Sleep 8
+Set-NetFirewallProfile -Profile Public -Enabled True;  Start-Sleep 8
+kraxctl alerts --type security --limit 3
+Disarm-SafetyNet
+```
+
+A11: sign in to this PC over Remote Desktop from another machine, sign out, then run
+`kraxctl alerts --type rdp --limit 3`. A10: after step 13, run `kraxctl alerts --type devices --limit 4`.
+
+**Pass**:
+- A7: one "DNS server settings changed" for the change and one for the revert.
+- A8: "Proxy settings changed" for `WinHTTP: proxy 10.255.255.1:3128` and for its removal.
+- A9: "ARP table content changed" with the old and the new MAC for `$ip`.
+- A12: "Windows Firewall (Public)" is now off, then on.
+- A11: "RDP connected" and "RDP disconnected" (Logs severity).
+- A10: "Device … was removed/added" around step 13.

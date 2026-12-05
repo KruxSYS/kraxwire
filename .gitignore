@@ -5,7 +5,7 @@ build/
 out/
 bin/
 obj/
-dist/
+/dist/
 node_modules/
 .gradle/
 .vs/
