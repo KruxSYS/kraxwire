@@ -1,0 +1,591 @@
+//! Graph page (features.md G1–G11, G15): live and historical incoming/outgoing areas, scale
+//! selector, Apps / Traffic / Hosts filters, hover bubble with the active apps, pause,
+//! auto-scale and the list of apps with their current rates.
+
+use eframe::egui::{self, Align, Align2, Layout, Pos2, Rect, RichText, Sense, Shape, Stroke, Vec2};
+use kraxwire_core::aggregate::{GraphFilter, GraphScale, UsageGroup};
+use kraxwire_core::traffic_type::TrafficType;
+
+use crate::backend::{now_s, Backend};
+use crate::theme;
+use crate::views::{segmented, tabs};
+
+pub struct GraphView {
+    pub auto_scale: bool,
+    /// Manual scale (bytes/s) when auto-scale is off.
+    pub manual_max: f64,
+}
+
+impl Default for GraphView {
+    fn default() -> Self {
+        GraphView {
+            auto_scale: true,
+            manual_max: 1024.0 * 1024.0,
+        }
+    }
+}
+
+const SCALES: [(GraphScale, &str); 5] = [
+    (GraphScale::Min5, "5 Minutes"),
+    (GraphScale::Hours3, "3 Hours"),
+    (GraphScale::Hours24, "24 Hours"),
+    (GraphScale::Week, "Week"),
+    (GraphScale::Month, "Month"),
+];
+
+/// "Nice" axis maximum ≥ v (1, 2, 5 × 10^n bytes/s).
+pub fn nice_max(v: f64) -> f64 {
+    if v <= 0.0 {
+        return 1024.0;
+    }
+    let exp = v.log10().floor();
+    let base = 10f64.powf(exp);
+    for m in [1.0, 2.0, 2.5, 5.0, 10.0] {
+        if m * base >= v {
+            return m * base;
+        }
+    }
+    10.0 * base
+}
+
+impl GraphView {
+    pub fn ui(&mut self, ui: &mut egui::Ui, be: &Backend) {
+        let wants = be.wants();
+        let bits = be
+            .model()
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.speed_units == kraxwire_core::settings::SpeedUnits::Bits);
+
+        // ---- toolbar: filter groups (left), scales + pause + auto-scale (right)
+        ui.horizontal(|ui| {
+            let side_idx = match wants.side {
+                UsageGroup::App => 0,
+                UsageGroup::TrafficType => 1,
+                UsageGroup::Host => 2,
+            };
+            if let Some(i) = tabs(ui, &["Apps", "Traffic", "Hosts"], side_idx) {
+                be.set_wants(|w| {
+                    w.side = [UsageGroup::App, UsageGroup::TrafficType, UsageGroup::Host][i];
+                    w.filter = GraphFilter::default();
+                });
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.checkbox(&mut self.auto_scale, "Auto-Scale")
+                    .on_hover_text("Uncheck Auto-Scale to set the desired graph scale manually");
+                if !self.auto_scale {
+                    let mut mb = self.manual_max / (1024.0 * 1024.0);
+                    ui.add(
+                        egui::DragValue::new(&mut mb)
+                            .range(0.01..=10_000.0)
+                            .speed(0.05)
+                            .suffix(" MB/s"),
+                    );
+                    self.manual_max = mb * 1024.0 * 1024.0;
+                }
+                let paused = wants.paused_at.is_some();
+                let label = if paused {
+                    "\u{25b6} Resume"
+                } else {
+                    "\u{2016} Pause"
+                };
+                if ui
+                    .selectable_label(paused, label)
+                    .on_hover_text(if paused {
+                        "Unpause the graph"
+                    } else {
+                        "Pause the graph"
+                    })
+                    .clicked()
+                {
+                    be.set_wants(|w| {
+                        w.paused_at = if paused { None } else { Some(now_s() - 1) };
+                    });
+                }
+                ui.add_space(12.0);
+                let active = SCALES
+                    .iter()
+                    .position(|(s, _)| *s == wants.scale)
+                    .unwrap_or(0);
+                let labels: Vec<&str> = SCALES.iter().map(|(_, l)| *l).collect();
+                // right_to_left: add the selector as one unit
+                ui.allocate_ui_with_layout(
+                    Vec2::new(420.0, 26.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        if let Some(i) = segmented(ui, &labels, active) {
+                            be.set_wants(|w| {
+                                w.scale = SCALES[i].0;
+                                if w.paused_at.is_some() {
+                                    w.paused_at = Some(now_s() - 1);
+                                }
+                            });
+                        }
+                    },
+                );
+            });
+        });
+        ui.add_space(6.0);
+
+        let avail = ui.available_size();
+        let list_w = 250.0;
+        let rates_h = 132.0;
+        ui.horizontal_top(|ui| {
+            // ---- left column: filter list for the visible span
+            ui.allocate_ui_with_layout(
+                Vec2::new(list_w, avail.y),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_min_size(Vec2::new(list_w, avail.y));
+                    self.filter_list(ui, be, &wants);
+                },
+            );
+            ui.add_space(8.0);
+            ui.vertical(|ui| {
+                let graph_size =
+                    Vec2::new(ui.available_width(), (avail.y - rates_h - 8.0).max(160.0));
+                self.canvas(ui, be, graph_size, &wants, bits);
+                ui.add_space(8.0);
+                self.rate_list(ui, be, bits);
+            });
+        });
+    }
+
+    fn filter_list(&mut self, ui: &mut egui::Ui, be: &Backend, w: &crate::backend::Wants) {
+        let entries = be
+            .model()
+            .side
+            .as_ref()
+            .map(|u| u.entries.clone())
+            .unwrap_or_default();
+        let selected_key: Option<String> = match w.side {
+            UsageGroup::App => w.filter.app.clone(),
+            UsageGroup::Host => w.filter.host.clone(),
+            UsageGroup::TrafficType => w.filter.traffic_type.map(|t| t.name().to_string()),
+        };
+        let all_label = match w.side {
+            UsageGroup::App => "All apps",
+            UsageGroup::Host => "All hosts",
+            UsageGroup::TrafficType => "All traffic",
+        };
+        egui::Frame::new()
+            .fill(theme::PANEL)
+            .corner_radius(4)
+            .inner_margin(6.0)
+            .show(ui, |ui| {
+                ui.set_min_height(ui.available_height());
+                egui::ScrollArea::vertical()
+                    .id_salt("graph-filter")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let total: u64 = entries.iter().map(|e| e.bytes_in + e.bytes_out).sum();
+                        if self.filter_row(ui, None, all_label, total, selected_key.is_none()) {
+                            be.set_wants(|w| w.filter = GraphFilter::default());
+                        }
+                        for e in &entries {
+                            let label = match w.side {
+                                UsageGroup::App => theme::app_name(&e.key),
+                                _ => e.label.clone().unwrap_or_else(|| e.key.clone()),
+                            };
+                            let on = selected_key.as_deref() == Some(e.key.as_str());
+                            let chip = (w.side == UsageGroup::App).then_some(e.key.as_str());
+                            if self.filter_row(ui, chip, &label, e.bytes_in + e.bytes_out, on) {
+                                let key = e.key.clone();
+                                let side = w.side;
+                                be.set_wants(|w| {
+                                    w.filter = GraphFilter::default();
+                                    if !on {
+                                        match side {
+                                            UsageGroup::App => w.filter.app = Some(key),
+                                            UsageGroup::Host => w.filter.host = Some(key),
+                                            UsageGroup::TrafficType => {
+                                                w.filter.traffic_type = TrafficType::from_name(&key)
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    });
+            });
+    }
+
+    fn filter_row(
+        &self,
+        ui: &mut egui::Ui,
+        chip: Option<&str>,
+        label: &str,
+        total: u64,
+        on: bool,
+    ) -> bool {
+        let (rect, resp) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+        if on {
+            ui.painter().rect_filled(rect, 3, theme::PANEL_HI);
+            ui.painter().rect_filled(
+                Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())),
+                0,
+                theme::ACCENT,
+            );
+        } else if resp.hovered() {
+            ui.painter().rect_filled(rect, 3, theme::BG);
+        }
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(Vec2::new(8.0, 3.0)))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        if let Some(k) = chip {
+            theme::app_chip(&mut child, k, 18.0);
+        }
+        child.add(
+            egui::Label::new(RichText::new(label).color(if on {
+                theme::TEXT
+            } else {
+                theme::TEXT
+            }))
+            .truncate(),
+        );
+        child.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(
+                RichText::new(theme::bytes(total))
+                    .font(theme::condensed(12.5))
+                    .color(theme::TEXT_DIM),
+            );
+        });
+        resp.clicked()
+    }
+
+    fn canvas(
+        &mut self,
+        ui: &mut egui::Ui,
+        be: &Backend,
+        size: Vec2,
+        w: &crate::backend::Wants,
+        bits: bool,
+    ) {
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, 4, theme::PANEL);
+        let (points, end) = {
+            let m = be.model();
+            (m.graph.clone(), m.graph_end)
+        };
+        let spec = w.scale.spec();
+        let bucket = spec.bucket.max(1) as f64;
+        let plot = Rect::from_min_max(
+            rect.min + Vec2::new(10.0, 30.0),
+            rect.max - Vec2::new(74.0, 24.0),
+        );
+
+        let rin: Vec<f64> = points.iter().map(|p| p.bytes_in as f64 / bucket).collect();
+        let rout: Vec<f64> = points.iter().map(|p| p.bytes_out as f64 / bucket).collect();
+        let peak = rin.iter().chain(rout.iter()).cloned().fold(0.0, f64::max);
+        let max = if self.auto_scale {
+            nice_max(peak * 1.1)
+        } else {
+            self.manual_max.max(1.0)
+        };
+
+        // grid + value axis
+        for i in 0..=4 {
+            let y = plot.bottom() - plot.height() * i as f32 / 4.0;
+            p.line_segment(
+                [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
+                Stroke::new(1.0, theme::GRID),
+            );
+            p.text(
+                Pos2::new(plot.right() + 8.0, y),
+                Align2::LEFT_CENTER,
+                theme::rate(max * i as f64 / 4.0, bits),
+                theme::condensed(11.5),
+                theme::TEXT_DIM,
+            );
+        }
+        let n = points.len();
+        if n < 2 {
+            p.text(
+                plot.center(),
+                Align2::CENTER_CENTER,
+                "Waiting for data\u{2026}",
+                egui::FontId::proportional(14.0),
+                theme::TEXT_DIM,
+            );
+            return;
+        }
+        let x_of = |i: usize| plot.left() + plot.width() * i as f32 / (n - 1) as f32;
+        let y_of = |v: f64| plot.bottom() - plot.height() * (v / max).min(1.05) as f32;
+
+        // time axis: ~6 ticks
+        let span = spec.span;
+        let ticks = 6;
+        for t in 0..=ticks {
+            let i = (n - 1) * t / ticks;
+            let ts = points[i].ts;
+            let label = match w.scale {
+                GraphScale::Min5 => theme::hms(ts),
+                GraphScale::Hours3 | GraphScale::Hours24 => theme::hm(ts),
+                GraphScale::Week | GraphScale::Month => theme::date(ts),
+            };
+            let x = x_of(i);
+            p.line_segment(
+                [
+                    Pos2::new(x, plot.bottom()),
+                    Pos2::new(x, plot.bottom() + 4.0),
+                ],
+                Stroke::new(1.0, theme::LINE),
+            );
+            p.text(
+                Pos2::new(x, plot.bottom() + 6.0),
+                if t == 0 {
+                    Align2::LEFT_TOP
+                } else if t == ticks {
+                    Align2::RIGHT_TOP
+                } else {
+                    Align2::CENTER_TOP
+                },
+                label,
+                theme::condensed(11.5),
+                theme::TEXT_DIM,
+            );
+        }
+        let _ = span;
+
+        // areas: incoming filled amber, outgoing teal; each segment is a convex quad
+        let area = |vals: &[f64], fill: egui::Color32, line: egui::Color32| {
+            let pts: Vec<Pos2> = vals
+                .iter()
+                .enumerate()
+                .map(|(i, v)| Pos2::new(x_of(i), y_of(*v)))
+                .collect();
+            for s in pts.windows(2) {
+                if s[0].y >= plot.bottom() && s[1].y >= plot.bottom() {
+                    continue;
+                }
+                p.add(Shape::convex_polygon(
+                    vec![
+                        s[0],
+                        s[1],
+                        Pos2::new(s[1].x, plot.bottom()),
+                        Pos2::new(s[0].x, plot.bottom()),
+                    ],
+                    fill,
+                    Stroke::NONE,
+                ));
+            }
+            p.add(Shape::line(pts, Stroke::new(1.6, line)));
+        };
+        area(&rin, theme::INCOMING.gamma_multiply(0.30), theme::INCOMING);
+        area(&rout, theme::OUTGOING.gamma_multiply(0.30), theme::OUTGOING);
+
+        // legend with the current (last bucket) rate
+        let last_in = rin.last().copied().unwrap_or(0.0);
+        let last_out = rout.last().copied().unwrap_or(0.0);
+        let mut x = rect.left() + 12.0;
+        for (label, v, c) in [
+            ("Incoming", last_in, theme::INCOMING),
+            ("Outgoing", last_out, theme::OUTGOING),
+        ] {
+            p.circle_filled(Pos2::new(x + 4.0, rect.top() + 15.0), 4.0, c);
+            let g = p.layout_no_wrap(
+                format!("{label}  {}", theme::rate(v, bits)),
+                egui::FontId::proportional(13.0),
+                theme::TEXT,
+            );
+            let wdt = g.size().x;
+            p.galley(Pos2::new(x + 14.0, rect.top() + 7.0), g, theme::TEXT);
+            x += wdt + 34.0;
+        }
+        let filter_text = match (&w.filter.app, &w.filter.host, w.filter.traffic_type) {
+            (Some(a), _, _) => Some(theme::app_name(a)),
+            (_, Some(h), _) => Some(h.clone()),
+            (_, _, Some(t)) => Some(t.name().to_string()),
+            _ => None,
+        };
+        let mut right = format!(
+            "{} \u{2013} {}",
+            theme::date_time(points[0].ts),
+            if w.paused_at.is_some() {
+                theme::date_time(end)
+            } else {
+                "now".to_string()
+            }
+        );
+        if let Some(f) = filter_text {
+            right = format!("{f} \u{00b7} {right}");
+        }
+        if w.paused_at.is_some() {
+            right = format!("PAUSED \u{00b7} {right}");
+        }
+        p.text(
+            Pos2::new(rect.right() - 12.0, rect.top() + 15.0),
+            Align2::RIGHT_CENTER,
+            right,
+            egui::FontId::proportional(12.0),
+            if w.paused_at.is_some() {
+                theme::WARN
+            } else {
+                theme::TEXT_DIM
+            },
+        );
+
+        // hover bubble
+        if let Some(pos) = resp.hover_pos() {
+            if plot.expand2(Vec2::new(0.0, 20.0)).contains(pos) {
+                let f = ((pos.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
+                let i = ((f * (n - 1) as f32).round() as usize).min(n - 1);
+                let x = x_of(i);
+                p.line_segment(
+                    [Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())],
+                    Stroke::new(1.0, theme::TEXT_DIM),
+                );
+                p.circle_filled(Pos2::new(x, y_of(rin[i])), 3.5, theme::INCOMING);
+                p.circle_filled(Pos2::new(x, y_of(rout[i])), 3.5, theme::OUTGOING);
+                let pt = &points[i];
+                let when = match w.scale {
+                    GraphScale::Min5 => theme::hms(pt.ts),
+                    GraphScale::Hours3 | GraphScale::Hours24 => {
+                        format!(
+                            "{} \u{2013} {}",
+                            theme::hm(pt.ts),
+                            theme::hm(pt.ts + spec.bucket)
+                        )
+                    }
+                    _ => format!(
+                        "{} {} \u{2013} {}",
+                        theme::date(pt.ts),
+                        theme::hm(pt.ts),
+                        theme::hm(pt.ts + spec.bucket)
+                    ),
+                };
+                let mut lines: Vec<(String, egui::Color32)> = vec![
+                    (when, theme::TEXT),
+                    (
+                        format!("\u{2193} {}", theme::rate(rin[i], bits)),
+                        theme::INCOMING,
+                    ),
+                    (
+                        format!("\u{2191} {}", theme::rate(rout[i], bits)),
+                        theme::OUTGOING,
+                    ),
+                ];
+                for (app, bi, bo) in &pt.top_apps {
+                    lines.push((
+                        format!("{}   {}", theme::app_name(app), theme::bytes(bi + bo)),
+                        theme::app_color(&theme::app_name(app)),
+                    ));
+                }
+                if pt.more_apps > 0 {
+                    lines.push((format!(" +{} more", pt.more_apps), theme::TEXT_DIM));
+                }
+                let galleys: Vec<_> = lines
+                    .into_iter()
+                    .map(|(t, c)| p.layout_no_wrap(t, egui::FontId::proportional(12.5), c))
+                    .collect();
+                let bw = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max) + 20.0;
+                let bh = galleys.iter().map(|g| g.size().y + 2.0).sum::<f32>() + 14.0;
+                let bx = if x + bw + 12.0 > rect.right() {
+                    x - bw - 12.0
+                } else {
+                    x + 12.0
+                };
+                let by = (pos.y - bh / 2.0).clamp(rect.top() + 4.0, rect.bottom() - bh - 4.0);
+                let b = Rect::from_min_size(Pos2::new(bx, by), Vec2::new(bw, bh));
+                p.rect(
+                    b,
+                    4,
+                    theme::TOPBAR,
+                    Stroke::new(1.0, theme::LINE),
+                    egui::StrokeKind::Inside,
+                );
+                let mut y = by + 7.0;
+                for g in galleys {
+                    let h = g.size().y;
+                    p.galley(Pos2::new(bx + 10.0, y), g, theme::TEXT);
+                    y += h + 2.0;
+                }
+            }
+        }
+    }
+
+    /// Apps with their current rate (last complete second), like GlassWire's list below the
+    /// graph.
+    fn rate_list(&mut self, ui: &mut egui::Ui, be: &Backend, bits: bool) {
+        let rates = be.model().current_rates();
+        egui::Frame::new()
+            .fill(theme::PANEL)
+            .corner_radius(4)
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                ui.set_min_size(Vec2::new(ui.available_width(), 116.0));
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("ACTIVE NOW")
+                            .font(theme::condensed(12.5))
+                            .color(theme::TEXT_DIM),
+                    );
+                    ui.label(
+                        RichText::new(format!("{} apps", rates.len()))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                });
+                if rates.is_empty() {
+                    ui.label(
+                        RichText::new("No network activity this second.").color(theme::TEXT_DIM),
+                    );
+                    return;
+                }
+                let cols = 3;
+                let col_w = (ui.available_width() - 16.0) / cols as f32;
+                egui::Grid::new("rates")
+                    .num_columns(cols)
+                    .min_col_width(col_w)
+                    .max_col_width(col_w)
+                    .spacing(Vec2::new(8.0, 4.0))
+                    .show(ui, |ui| {
+                        for (k, (app, bi, bo)) in rates.iter().take(9).enumerate() {
+                            ui.horizontal(|ui| {
+                                theme::app_chip(ui, app, 18.0);
+                                ui.add(egui::Label::new(theme::app_name(app)).truncate());
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "\u{2191} {}",
+                                            theme::rate(*bo as f64, bits)
+                                        ))
+                                        .font(theme::condensed(12.5))
+                                        .color(theme::OUTGOING),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "\u{2193} {}",
+                                            theme::rate(*bi as f64, bits)
+                                        ))
+                                        .font(theme::condensed(12.5))
+                                        .color(theme::INCOMING),
+                                    );
+                                });
+                            });
+                            if (k + 1) % cols == 0 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+            });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nice_max;
+
+    #[test]
+    fn axis_maximum_is_a_round_number_above_the_peak() {
+        assert_eq!(nice_max(0.0), 1024.0);
+        assert_eq!(nice_max(3.0), 5.0);
+        assert_eq!(nice_max(1500.0), 2000.0);
+        assert_eq!(nice_max(2400.0), 2500.0);
+        assert_eq!(nice_max(7_000_000.0), 10_000_000.0);
+    }
+}
