@@ -36,7 +36,8 @@ const USAGE: &str = "usage: kraxctl [--pipe ctl|view] <status|live|usage|apps|gr
   alerts read|unread|delete <id,...|all>
   settings [show] | settings alert <type> on|off | settings notifications on|off
   settings plan <1MB|off> [--period day|week|month] [--dir in|out|both] [--lan include|exclude]
-  snooze <30m|1h|1d|off>";
+  snooze <30m|1h|1d|off>
+  recording pause|resume (GlassWire's Incognito: live graph only, no history)";
 
 enum Action {
     One(Request),
@@ -238,6 +239,8 @@ fn parse_alerts_settings(rest: &[&str], pipe: Option<PipeKind>) -> Result<Cmd, S
                 exclude_lan,
             })
         }
+        ["recording", "pause"] => Action::One(Request::SetIncognito { on: true }),
+        ["recording", "resume"] => Action::One(Request::SetIncognito { on: false }),
         ["snooze", "off"] => Action::One(Request::SetSnooze { until: None }),
         ["snooze", d] => Action::One(Request::SetSnooze {
             until: Some(now_s() + parse_seconds(d)?),
@@ -320,7 +323,10 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
         }
     }
 
-    if matches!(rest.first(), Some(&"alerts" | &"settings" | &"snooze")) {
+    if matches!(
+        rest.first(),
+        Some(&"alerts" | &"settings" | &"snooze" | &"recording")
+    ) {
         return parse_alerts_settings(&rest, pipe);
     }
 
@@ -1081,6 +1087,10 @@ mod tests {
         assert!(matches!(
             parse(&args(&["snooze", "off"])).unwrap().action,
             Action::One(Request::SetSnooze { until: None })
+        ));
+        assert!(matches!(
+            parse(&args(&["recording", "pause"])).unwrap().action,
+            Action::One(Request::SetIncognito { on: true })
         ));
     }
 }

@@ -172,31 +172,39 @@ impl FirewallView {
                     ui.horizontal(|ui| {
                         theme::app_chip(ui, &r.app, 26.0);
                         ui.vertical(|ui| {
+                            // Leave room for the buttons; long text is ellipsized.
+                            ui.set_max_width((ui.available_width() - 430.0).max(120.0));
                             let dir = match r.direction {
                                 kraxwire_core::model::Direction::Out => "wants to connect to",
                                 kraxwire_core::model::Direction::In => "accepts a connection from",
                             };
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} {dir} {}",
-                                    theme::app_name(&r.app),
-                                    r.host.clone().unwrap_or_else(|| r.remote.clone())
-                                ))
-                                .font(theme::medium(14.0)),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "{} {dir} {}",
+                                        theme::app_name(&r.app),
+                                        r.host.clone().unwrap_or_else(|| r.remote.clone())
+                                    ))
+                                    .font(theme::medium(14.0)),
+                                )
+                                .truncate(),
                             );
                             let more = if r.more_remotes.is_empty() {
                                 String::new()
                             } else {
                                 format!(" +{} more", r.more_remotes.len())
                             };
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} \u{00b7} {}{more} \u{00b7} {} attempt(s), blocked until you decide",
-                                    r.app, r.remote, r.attempts
-                                ))
-                                .small()
-                                .color(theme::TEXT_DIM),
+                            let detail = format!(
+                                "{} \u{00b7} {}{more} \u{00b7} {} attempt(s), blocked until you decide",
+                                r.app, r.remote, r.attempts
                             );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&detail).small().color(theme::TEXT_DIM),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&detail);
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_enabled_ui(can_change, |ui| {
@@ -297,15 +305,26 @@ impl FirewallView {
         if self.selected.as_ref().is_none_or(|s| !keys.contains(s)) {
             self.selected = keys.first().cloned();
         }
-        let avail = ui.available_size();
-        let pane_w = (avail.x * 0.36).clamp(300.0, 480.0);
+        // Fixed rectangles: the table never pushes the detail pane (or the window) wider;
+        // a table wider than its share scrolls horizontally instead.
+        let full = ui.available_rect_before_wrap();
+        let pane_w = (full.width() * 0.36).clamp(260.0, 480.0);
+        let table_rect = egui::Rect::from_min_max(
+            full.min,
+            egui::pos2(full.right() - pane_w - 10.0, full.bottom()),
+        );
+        let pane_rect =
+            egui::Rect::from_min_max(egui::pos2(full.right() - pane_w, full.top()), full.max);
+        ui.allocate_rect(full, egui::Sense::hover());
         let mut select: Option<String> = None;
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(
-                Vec2::new(avail.x - pane_w - 10.0, avail.y),
-                Layout::top_down(Align::Min),
+        {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(table_rect)
+                    .layout(Layout::top_down(Align::Min)),
                 |ui| {
-                    egui::ScrollArea::vertical()
+                    ui.set_clip_rect(table_rect.intersect(ui.clip_rect()));
+                    egui::ScrollArea::both()
                         .id_salt("fw-list")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
@@ -313,7 +332,7 @@ impl FirewallView {
                                 .num_columns(6)
                                 .striped(true)
                                 .min_row_height(40.0)
-                                .spacing(Vec2::new(16.0, 6.0))
+                                .spacing(Vec2::new(10.0, 6.0))
                                 .show(ui, |ui| {
                                     for h in [
                                         "",
@@ -331,7 +350,7 @@ impl FirewallView {
                                         let rule = rule_of.get(k.as_str()).copied();
                                         theme::app_chip(ui, k, 26.0);
                                         ui.vertical(|ui| {
-                                            ui.set_min_width(200.0);
+                                            ui.set_min_width(160.0);
                                             let sel = self.selected.as_deref() == Some(k.as_str());
                                             if ui
                                                 .selectable_label(
@@ -462,11 +481,12 @@ impl FirewallView {
                         });
                 },
             );
-            ui.add_space(10.0);
-            ui.allocate_ui_with_layout(
-                Vec2::new(pane_w, avail.y),
-                Layout::top_down(Align::Min),
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(pane_rect)
+                    .layout(Layout::top_down(Align::Min)),
                 |ui| {
+                    ui.set_clip_rect(pane_rect.intersect(ui.clip_rect()));
                     if let Some(k) = self.selected.clone() {
                         let my_conns: Vec<_> =
                             conns.iter().filter(|c| c.app == k).cloned().collect();
@@ -481,7 +501,7 @@ impl FirewallView {
                     }
                 },
             );
-        });
+        }
         if let Some(k) = select {
             self.selected = Some(k);
         }
@@ -592,56 +612,75 @@ fn detail_pane(
             });
         });
         ui.add_space(6.0);
-        egui::Grid::new("fw-detail")
-            .num_columns(2)
-            .spacing(Vec2::new(10.0, 4.0))
-            .show(ui, |ui| {
-                let row = |ui: &mut egui::Ui, k: &str, v: String| {
-                    ui.label(RichText::new(k).small().color(theme::TEXT_DIM));
-                    ui.add(egui::Label::new(RichText::new(v).small()).wrap());
-                    ui.end_row();
-                };
-                row(ui, "Path", key.to_string());
-                if let Some(i) = info {
-                    if let Some(v) = &i.version {
-                        row(ui, "Version", v.clone());
-                    }
-                    if let Some(h) = &i.sha256 {
-                        row(ui, "SHA-256", format!("{}\u{2026}", &h[..h.len().min(16)]));
-                    }
-                    if i.first_seen > 0 {
-                        row(ui, "First seen", theme::date_time(i.first_seen));
-                    }
-                }
-                row(
-                    ui,
-                    "Traffic (24 h)",
-                    format!(
-                        "\u{2193} {}   \u{2191} {}",
-                        theme::bytes(traffic.0),
-                        theme::bytes(traffic.1)
-                    ),
+        // Label column + value column that never grows past the pane: long values are
+        // ellipsized with the full text on hover; path and hash can be copied.
+        let row = |ui: &mut egui::Ui, k: &str, v: &str, copy: bool| {
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [86.0, 16.0],
+                    egui::Label::new(RichText::new(k).small().color(theme::TEXT_DIM)),
                 );
-                let rule_text = match rule {
-                    None => "none (mode default)".to_string(),
-                    Some(r) => format!(
-                        "in {:?}, out {:?} \u{00b7} {}{}",
-                        r.inbound,
-                        r.outbound,
-                        match r.origin {
-                            kraxwire_core::rules::Origin::User => "set by you",
-                            kraxwire_core::rules::Origin::Ask => "Ask to connect answer",
-                            kraxwire_core::rules::Origin::AutoKnown => "known before Ask mode",
-                        },
-                        if r.temporary {
-                            " \u{00b7} until the app exits"
-                        } else {
-                            ""
+                if copy {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .small_button("Copy")
+                            .on_hover_text(format!("Copy {}", k.to_lowercase()))
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(v.to_string());
                         }
-                    ),
-                };
-                row(ui, "Rule", rule_text);
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(v).small()).truncate())
+                                .on_hover_text(v);
+                        });
+                    });
+                } else {
+                    ui.add(egui::Label::new(RichText::new(v).small()).truncate())
+                        .on_hover_text(v);
+                }
             });
+        };
+        row(ui, "Path", key, kraxwire_core::rules::is_file_key(key));
+        if let Some(i) = info {
+            if let Some(v) = &i.version {
+                row(ui, "Version", v, false);
+            }
+            if let Some(h) = &i.sha256 {
+                row(ui, "SHA-256", h, true);
+            }
+            if i.first_seen > 0 {
+                row(ui, "First seen", &theme::date_time(i.first_seen), false);
+            }
+        }
+        row(
+            ui,
+            "Traffic (24 h)",
+            &format!(
+                "\u{2193} {}   \u{2191} {}",
+                theme::bytes(traffic.0),
+                theme::bytes(traffic.1)
+            ),
+            false,
+        );
+        let rule_text = match rule {
+            None => "none (mode default)".to_string(),
+            Some(r) => format!(
+                "in {:?}, out {:?} \u{00b7} {}{}",
+                r.inbound,
+                r.outbound,
+                match r.origin {
+                    kraxwire_core::rules::Origin::User => "set by you",
+                    kraxwire_core::rules::Origin::Ask => "Ask to connect answer",
+                    kraxwire_core::rules::Origin::AutoKnown => "known before Ask mode",
+                },
+                if r.temporary {
+                    " \u{00b7} until the app exits"
+                } else {
+                    ""
+                }
+            ),
+        };
+        row(ui, "Rule", &rule_text, false);
         ui.add_space(8.0);
         ui.label(
             RichText::new(format!("CONNECTIONS ({})", conns.len()))

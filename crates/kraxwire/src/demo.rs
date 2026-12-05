@@ -252,6 +252,13 @@ impl DemoService {
             read_only: std::env::args().any(|a| a == "--read-only"),
         };
         demo.sample_alerts(now);
+        // A daily plan so the Usage page shows its data-plan card.
+        demo.settings.data_plan = kraxwire_core::dataplan::DataPlan {
+            enabled: true,
+            period: kraxwire_core::dataplan::PlanPeriod::Day,
+            limit_bytes: 3 << 30,
+            ..Default::default()
+        };
         if std::env::args().any(|a| a == "--snoozed") {
             demo.settings.snooze_until = Some(now + 3_600);
         }

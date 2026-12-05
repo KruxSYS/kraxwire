@@ -549,7 +549,8 @@ impl GraphView {
                     );
                     return;
                 }
-                let cols = 3;
+                // One column per ~300 px so names and rates never overlap.
+                let cols = ((ui.available_width() / 300.0) as usize).clamp(1, 3);
                 let col_w = (ui.available_width() - 16.0) / cols as f32;
                 egui::Grid::new("rates")
                     .num_columns(cols)
@@ -557,10 +558,10 @@ impl GraphView {
                     .max_col_width(col_w)
                     .spacing(Vec2::new(8.0, 4.0))
                     .show(ui, |ui| {
-                        for (k, (app, bi, bo)) in rates.iter().take(9).enumerate() {
+                        for (k, (app, bi, bo)) in rates.iter().take(3 * cols).enumerate() {
                             ui.horizontal(|ui| {
                                 theme::app_chip(ui, app, 18.0);
-                                ui.add(egui::Label::new(theme::app_name(app)).truncate());
+                                // Rates first (right), then the name in what is left.
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(
                                         RichText::new(format!(
@@ -578,6 +579,9 @@ impl GraphView {
                                         .font(theme::condensed(12.5))
                                         .color(theme::INCOMING),
                                     );
+                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                        ui.add(egui::Label::new(theme::app_name(app)).truncate());
+                                    });
                                 });
                             });
                             if (k + 1) % cols == 0 {

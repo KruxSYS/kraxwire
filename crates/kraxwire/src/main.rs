@@ -465,54 +465,54 @@ impl KraxApp {
             let m = self.backend.model();
             (m.status.clone(), m.conn.clone(), m.can_change)
         };
-        ui.horizontal(|ui| {
-            match (&conn, &status) {
-                (Some(Conn::Connected) | Some(Conn::Demo), Some(s)) => {
-                    let demo = matches!(conn, Some(Conn::Demo));
-                    ui.label(RichText::new("\u{25cf}").color(if demo {
-                        theme::OUTGOING
-                    } else {
-                        theme::ACCENT
-                    }));
-                    ui.label(
-                        RichText::new(format!(
-                            "{}Service {} \u{00b7} up {} \u{00b7} capture: {} \u{00b7} firewall: {}",
-                            if demo { "Demo backend \u{00b7} " } else { "" },
-                            s.service_version,
-                            fmt_uptime(s.uptime_s),
-                            s.capture,
-                            s.firewall
-                        ))
-                        .small()
-                        .color(theme::TEXT_DIM),
-                    );
-                }
-                (Some(Conn::Error(e)), _) => {
-                    ui.label(RichText::new("\u{25cf}").color(theme::DANGER));
-                    ui.label(RichText::new(format!("Service error: {e}")).small());
-                }
-                (Some(Conn::ServiceNotRunning), _) => {
-                    ui.label(RichText::new("\u{25cf}").color(theme::DANGER));
-                    ui.label(RichText::new("Kraxwire service is not running.").small());
-                }
-                _ => {
-                    ui.label(RichText::new("Connecting to the Kraxwire service\u{2026}").small());
-                }
+        // Right-hand part first, so it always fits; the left part is ellipsized into the rest.
+        let right = format!(
+            "{} \u{00b7} {}",
+            self.renderer,
+            if can_change {
+                "changes allowed"
+            } else {
+                "read-only"
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{} \u{00b7} {}",
-                        self.renderer,
-                        if can_change {
-                            "changes allowed"
-                        } else {
-                            "read-only"
-                        }
-                    ))
-                    .small()
-                    .color(theme::TEXT_DIM),
-                );
+        );
+        let (dot, left) = match (&conn, &status) {
+            (Some(Conn::Connected) | Some(Conn::Demo), Some(s)) => {
+                let demo = matches!(conn, Some(Conn::Demo));
+                (
+                    if demo { theme::OUTGOING } else { theme::ACCENT },
+                    format!(
+                        "{}Service {} \u{00b7} up {} \u{00b7} capture: {} \u{00b7} firewall: {}",
+                        if demo { "Demo backend \u{00b7} " } else { "" },
+                        s.service_version,
+                        fmt_uptime(s.uptime_s),
+                        s.capture,
+                        s.firewall
+                    ),
+                )
+            }
+            (Some(Conn::Error(e)), _) => (theme::DANGER, format!("Service error: {e}")),
+            (Some(Conn::ServiceNotRunning), _) => (
+                theme::DANGER,
+                "Kraxwire service is not running.".to_string(),
+            ),
+            _ => (
+                theme::TEXT_DIM,
+                "Connecting to the Kraxwire service\u{2026}".to_string(),
+            ),
+        };
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(&right).small().color(theme::TEXT_DIM))
+                    .wrap_mode(egui::TextWrapMode::Extend),
+            );
+            ui.add_space(12.0);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.label(RichText::new("\u{25cf}").color(dot));
+                ui.add(
+                    egui::Label::new(RichText::new(&left).small().color(theme::TEXT_DIM))
+                        .truncate(),
+                )
+                .on_hover_text(&left);
             });
         });
     }
