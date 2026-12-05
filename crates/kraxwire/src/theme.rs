@@ -163,6 +163,9 @@ pub fn apply(ctx: &egui::Context) {
         s.text_styles.insert(TextStyle::Heading, heading(22.0));
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
         s.spacing.button_padding = egui::vec2(10.0, 4.0);
+        // Rows (filters, alerts) are clickable as a whole; selectable label text would
+        // swallow the click.
+        s.interaction.selectable_labels = false;
     });
 }
 

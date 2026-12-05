@@ -33,19 +33,25 @@ const SCALES: [(GraphScale, &str); 5] = [
     (GraphScale::Month, "Month"),
 ];
 
-/// "Nice" axis maximum ≥ v (1, 2, 5 × 10^n bytes/s).
+/// "Nice" axis maximum ≥ v bytes/s: 1, 2, 2.5 or 5 × 10^n in the binary unit the labels use
+/// (B, KB, MB, GB), so the four grid lines get round labels.
 pub fn nice_max(v: f64) -> f64 {
     if v <= 0.0 {
         return 1024.0;
     }
-    let exp = v.log10().floor();
+    let mut unit = 1.0;
+    while v / unit >= 1000.0 && unit < 1024f64.powi(4) {
+        unit *= 1024.0;
+    }
+    let m = v / unit;
+    let exp = m.log10().floor();
     let base = 10f64.powf(exp);
-    for m in [1.0, 2.0, 2.5, 5.0, 10.0] {
-        if m * base >= v {
-            return m * base;
+    for f in [1.0, 2.0, 2.5, 5.0, 10.0] {
+        if f * base >= m {
+            return f * base * unit;
         }
     }
-    10.0 * base
+    10.0 * base * unit
 }
 
 impl GraphView {
@@ -239,10 +245,10 @@ impl GraphView {
             theme::app_chip(&mut child, k, 18.0);
         }
         child.add(
-            egui::Label::new(RichText::new(label).color(if on {
-                theme::TEXT
+            egui::Label::new(RichText::new(label).font(if on {
+                theme::medium(14.0)
             } else {
-                theme::TEXT
+                egui::FontId::proportional(14.0)
             }))
             .truncate(),
         );
@@ -398,7 +404,14 @@ impl GraphView {
         }
         let filter_text = match (&w.filter.app, &w.filter.host, w.filter.traffic_type) {
             (Some(a), _, _) => Some(theme::app_name(a)),
-            (_, Some(h), _) => Some(h.clone()),
+            (_, Some(h), _) => Some(
+                be.model()
+                    .side
+                    .as_ref()
+                    .and_then(|u| u.entries.iter().find(|e| &e.key == h))
+                    .and_then(|e| e.label.clone())
+                    .unwrap_or_else(|| h.clone()),
+            ),
             (_, _, Some(t)) => Some(t.name().to_string()),
             _ => None,
         };
@@ -582,10 +595,13 @@ mod tests {
 
     #[test]
     fn axis_maximum_is_a_round_number_above_the_peak() {
-        assert_eq!(nice_max(0.0), 1024.0);
+        const K: f64 = 1024.0;
+        assert_eq!(nice_max(0.0), K);
         assert_eq!(nice_max(3.0), 5.0);
-        assert_eq!(nice_max(1500.0), 2000.0);
-        assert_eq!(nice_max(2400.0), 2500.0);
-        assert_eq!(nice_max(7_000_000.0), 10_000_000.0);
+        assert_eq!(nice_max(900.0), 1000.0);
+        assert_eq!(nice_max(1500.0), 2.0 * K);
+        assert_eq!(nice_max(2.4 * K), 2.5 * K);
+        // 13.3 MB/s → 20 MB/s, grid at 5 / 10 / 15 / 20 MB/s
+        assert_eq!(nice_max(14_000_000.0), 20.0 * K * K);
     }
 }
