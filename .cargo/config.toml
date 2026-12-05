@@ -2,4 +2,6 @@
 # available in the build sandbox. Static CRT so the exes depend only on Windows system DLLs.
 [target.x86_64-pc-windows-gnu]
 linker = "x86_64-w64-mingw32-gcc"
-rustflags = ["-C", "target-feature=+crt-static"]
+# --no-insert-timestamp: no link time in the PE header, so a clean rebuild of the same source gives
+# bit-identical exes (the SHA-256s in progress.md stay checkable).
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=-Wl,--no-insert-timestamp"]

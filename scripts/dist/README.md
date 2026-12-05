@@ -81,7 +81,7 @@ Read-only commands use the view pipe and work for any user. Changes need an elev
 |---|---|
 | **Off** | No filters at all. Your rules are kept and come back when you turn it on. |
 | **Click to Block** (default) | Everything may connect. Click an app's **IN** or **OUT** switch to block incoming or outgoing connections. |
-| **Ask to Connect** | Apps that used the network before switching keep working. A never-seen app is blocked, and a prompt asks **Allow / Block / Ask later** (with "Remember my choice"; without it the answer lasts until the app exits). |
+| **Ask to Connect** | Apps that used the network before switching keep working. A never-seen app is blocked, and a prompt asks **Allow / Block / Ask later** (with "Remember my choice"; without it the answer lasts until the app exits, at most one hour). **Ask later** keeps the app blocked and asks again after 10 minutes. |
 | **Block All** | All traffic is blocked except loopback (127.0.0.1/::1) and the *essentials* (System and svchost by default, for DNS/DHCP/network detection). Remote sessions are cut unless their program is on the essentials list. Per-app rules are paused and come back unchanged when you leave Block All. |
 
 Kraxwire itself, the System process and Microsoft Defender (`MsMpEng.exe`) cannot be blocked.

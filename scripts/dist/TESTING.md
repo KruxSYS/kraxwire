@@ -308,7 +308,7 @@ Disarm-SafetyNet
 ```
 
 **Pass**: one "Internet connection was lost." and one "Internet connection now available." alert (Logs severity),
-each a few seconds (the debounce) after the change. Device-list alerts for the adapter may appear as well.
+each about 5 s (the default debounce) after the change; NCSI can add a few seconds after the adapter comes back. Device-list alerts for the adapter may appear as well.
 
 ## 14. Toasts on real Windows
 
