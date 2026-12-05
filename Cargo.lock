@@ -1661,6 +1661,7 @@ dependencies = [
  "kraxwire-core",
  "log",
  "sha2",
+ "uuid",
  "windows 0.61.3",
 ]
 

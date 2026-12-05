@@ -11,6 +11,7 @@ log.workspace = true
 ferrisetw = "1.2"
 crossbeam-channel = "0.5"
 sha2 = "0.10"
+uuid = "1"
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -30,4 +31,6 @@ windows = { version = "0.61", features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_System_Rpc",
 ] }

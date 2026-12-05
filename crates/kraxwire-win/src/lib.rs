@@ -7,3 +7,4 @@ pub mod netinfo;
 pub mod pipe;
 pub mod procinfo;
 pub mod security;
+pub mod wfp;

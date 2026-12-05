@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use kraxwire_core::aggregate::{graph_points, Tier};
+use kraxwire_core::ask::AskQueue;
 use kraxwire_core::capture::{Capture, ProcCache};
 use kraxwire_core::clock::{SharedClock, SystemClock};
 use kraxwire_core::db::Db;
@@ -27,11 +28,13 @@ use kraxwire_core::ipc::{
     IpcError, PipeKind, Request, Response, ServerMsg, ServerSession, Settings, Status, Topic,
     MAX_FRAME, PROTO_VERSION,
 };
-use kraxwire_core::model::{app_file_name, AppInfo};
+use kraxwire_core::model::{app_file_name, AppInfo, Direction};
+use kraxwire_core::rules::{Origin, Rule, RuleAction, RulesEngine};
 use kraxwire_win::etw::{CaptureMsg, CaptureSession};
 use kraxwire_win::netinfo;
 use kraxwire_win::pipe::{self, PipeServer, ServerConn};
 use kraxwire_win::procinfo::{self, WindowsResolver};
+use kraxwire_win::wfp::{Wfp, WfpEvent};
 
 const RING_SECONDS: usize = 900;
 const TICK: Duration = Duration::from_millis(250);
@@ -102,6 +105,14 @@ struct Inner {
     last_connections_ts: i64,
     last_rollup_ts: i64,
     last_prune_ts: i64,
+    /// Firewall rules and mode (DB is the source of truth; this mirrors it).
+    rules: RulesEngine,
+    /// Pending Ask-to-connect prompts.
+    ask: AskQueue,
+    /// WFP engine; `None` when WFP could not be opened (status says why).
+    fw: Option<Wfp>,
+    fw_status: String,
+    last_expire_ts: i64,
 }
 
 /// State shared by all sessions and worker threads.
@@ -165,6 +176,15 @@ impl App {
         let settings = db.load_settings().unwrap_or_default();
 
         let clock: SharedClock = Arc::new(SystemClock);
+        // The DB is the source of truth for the firewall. `%systemroot%` in the default
+        // essentials list is expanded here; the rules engine works with app keys.
+        let mut fw_state = db.load_fw_state().unwrap_or_default();
+        for e in &mut fw_state.essentials {
+            *e = expand_env(e);
+        }
+        let rules = db.load_rules().unwrap_or_default();
+        let rules = RulesEngine::new(clock.clone(), fw_state, rules, self_paths());
+        let ask = AskQueue::new(clock.clone());
         let (meta_tx, meta_rx) = unbounded::<String>();
         let shared = Arc::new(Shared {
             started: Instant::now(),
@@ -184,11 +204,45 @@ impl App {
                 last_connections_ts: 0,
                 last_rollup_ts: 0,
                 last_prune_ts: 0,
+                rules,
+                ask,
+                fw: None,
+                fw_status: "starting".into(),
+                last_expire_ts: 0,
             }),
             subs: Mutex::new(Vec::new()),
             next_sub: AtomicU64::new(1),
             capture_status: Mutex::new("starting".into()),
         });
+
+        // Firewall: open WFP, install provider/sublayer and reconcile the persistent filters
+        // with the rules DB. A failure is not fatal (monitoring keeps working) but is
+        // reported in GetStatus. Persistent filters from a previous run stay active even if
+        // this fails, which is the fail-closed behaviour we want.
+        let (fw_tx, fw_rx) = unbounded::<WfpEvent>();
+        let fw_status = match Wfp::open(fw_tx) {
+            Ok(mut fw) => {
+                let desired = shared.inner().rules.desired_filters();
+                let status = match fw.reconcile(&desired) {
+                    Ok(()) => format!("wfp ({} filters)", desired.len()),
+                    Err(e) => {
+                        log::error!("WFP reconcile failed: {e}");
+                        format!("wfp (reconcile error: {e})")
+                    }
+                };
+                let mut inner = shared.inner();
+                inner.fw = Some(fw);
+                inner.fw_status = status.clone();
+                status
+            }
+            Err(e) => {
+                log::error!("WFP unavailable: {e}");
+                let status = format!("unavailable: {e}");
+                shared.inner().fw_status = status.clone();
+                status
+            }
+        };
+        log::info!("firewall: {fw_status}");
 
         let mut acceptors = Vec::new();
         for kind in [PipeKind::Ctl, PipeKind::View] {
@@ -233,6 +287,14 @@ impl App {
             let sh = shared.clone();
             move || metadata_loop(sh, meta_rx)
         })?);
+        workers.push(
+            std::thread::Builder::new()
+                .name("firewall-events".into())
+                .spawn({
+                    let sh = shared.clone();
+                    move || firewall_event_loop(sh, fw_rx)
+                })?,
+        );
 
         log::info!(
             "Kraxwire service {} started (protocol {PROTO_VERSION}, db {})",
@@ -430,6 +492,108 @@ fn serve(kind: PipeKind, conn: ServerConn, shared: Arc<Shared>) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Firewall helpers
+// ---------------------------------------------------------------------------------------------
+
+/// Expand `%NAME%` references (used for `%systemroot%` in the essentials list).
+fn expand_env(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == '%' {
+            if let Some(k) = s[i + 1..].find('%') {
+                let j = i + 1 + k;
+                let name = &s[i + 1..j];
+                if !name.is_empty() {
+                    if let Some(v) = std::env::var_os(name) {
+                        out.push_str(&v.to_string_lossy());
+                        while let Some((k, _)) = chars.peek() {
+                            if *k <= j {
+                                chars.next();
+                            } else {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Kraxwire's own executables: never blocked, always permitted.
+fn self_paths() -> Vec<String> {
+    let mut v = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for name in ["kraxwire-service.exe", "kraxctl.exe", "kraxwire.exe"] {
+                let p = dir.join(name);
+                if p.exists() {
+                    v.push(p.to_string_lossy().into_owned());
+                }
+            }
+        }
+        v.push(exe.to_string_lossy().into_owned());
+    }
+    v
+}
+
+/// Strip the port from `ip:port` / `[v6]:port`.
+fn remote_ip(remote: &str) -> &str {
+    if let Some(rest) = remote.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or(remote);
+    }
+    remote.rsplit_once(':').map(|(ip, _)| ip).unwrap_or(remote)
+}
+
+/// Push the current desired filter set to WFP (no-op when WFP is unavailable).
+fn reconcile_filters(inner: &mut Inner) {
+    let desired = inner.rules.desired_filters();
+    if let Some(fw) = &mut inner.fw {
+        if let Err(e) = fw.reconcile(&desired) {
+            log::error!("WFP reconcile failed: {e}");
+        }
+    }
+}
+
+/// Drop expired rules and Ask cooldowns; returns whether filters changed.
+fn expire_rules(inner: &mut Inner) -> bool {
+    let gone: Vec<Rule> = inner.rules.expire();
+    for r in &gone {
+        if let Err(e) = inner.db.delete_rule(&r.app) {
+            log::warn!("deleting expired rule {} failed: {e}", r.app);
+        }
+    }
+    inner.ask.tick();
+    !gone.is_empty()
+}
+
+/// Response for a firewall mutation: tell subscribers, report rules created as a side effect.
+fn firewall_changed(shared: &Shared, created: Vec<Rule>) -> Response {
+    let (enabled, mode) = {
+        let inner = shared.inner();
+        (inner.rules.state().enabled, inner.rules.state().mode)
+    };
+    shared.broadcast(Event::FirewallChanged { enabled, mode });
+    Response::Changed { created }
+}
+
+/// Last app of a stopping PID ended: temporary Ask answers expire with it.
+fn on_process_exit(inner: &mut Inner, pid: u32) {
+    let Some(app) = inner.capture.app_for_pid(pid) else {
+        return;
+    };
+    if inner.rules.on_app_exit(&app).is_some() {
+        let _ = inner.db.delete_rule(&app);
+        reconcile_filters(inner);
+        log::debug!("temporary Ask answer for {app} ended (process exit)");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Workers
 // ---------------------------------------------------------------------------------------------
 
@@ -445,8 +609,14 @@ fn capture_loop(shared: Arc<Shared>, rx: Receiver<CaptureMsg>) {
         let mut inner = shared.inner();
         match msg {
             CaptureMsg::Net(ev) => inner.capture.on_net_event(&ev, &mut resolver),
-            CaptureMsg::ProcessStart(pid) | CaptureMsg::ProcessStop(pid) => {
+            CaptureMsg::ProcessStart(pid) => {
                 inner.capture.on_process_start(pid);
+                inner.proc_cache.forget(pid);
+            }
+            CaptureMsg::ProcessStop(pid) => {
+                // A temporary Ask answer ends with the process that asked.
+                on_process_exit(&mut inner, pid);
+                inner.capture.on_process_stop(pid);
                 inner.proc_cache.forget(pid);
             }
             CaptureMsg::Dns(answer) => {
@@ -550,6 +720,14 @@ fn tick_loop(shared: Arc<Shared>) {
                     Err(e) => log::error!("prune failed: {e}"),
                 }
             }
+
+            // Temporary Ask answers expire after their TTL.
+            if now - inner.last_expire_ts >= 5 {
+                inner.last_expire_ts = now;
+                if expire_rules(&mut inner) {
+                    reconcile_filters(&mut inner);
+                }
+            }
         }
         for ev in events {
             shared.broadcast(ev);
@@ -605,6 +783,45 @@ fn metadata_loop(shared: Arc<Shared>, rx: Receiver<String>) {
     }
 }
 
+/// WFP drop events from the Ask catch-all → deduplicated prompt queue → GUI subscribers.
+fn firewall_event_loop(shared: Arc<Shared>, rx: Receiver<WfpEvent>) {
+    while !shared.stopping() {
+        let ev = match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(e) => e,
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+        };
+        match ev {
+            WfpEvent::AskDrop {
+                app,
+                direction,
+                remote,
+            } => {
+                let request = {
+                    let mut inner = shared.inner();
+                    if !inner.rules.state().enabled
+                        || inner.rules.state().mode != FirewallMode::AskToConnect
+                    {
+                        continue;
+                    }
+                    let ip = remote_ip(&remote);
+                    let host = inner.db.hostname(ip).ok().flatten();
+                    inner.ask.on_drop(&app, direction, &remote, host.as_deref())
+                };
+                if let Some(request) = request {
+                    log::info!(
+                        "ask to connect: {} {} (request {})",
+                        request.app,
+                        request.remote,
+                        request.id
+                    );
+                    shared.broadcast(Event::AskRequested { request });
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Request dispatch
 // ---------------------------------------------------------------------------------------------
@@ -631,8 +848,8 @@ impl Handler for SvcHandler {
                 proto: PROTO_VERSION,
                 uptime_s: self.shared.started.elapsed().as_secs(),
                 pipe_kind: kind,
-                firewall_enabled: false,
-                mode: FirewallMode::ClickToBlock,
+                firewall_enabled: self.shared.inner().rules.state().enabled,
+                mode: self.shared.inner().rules.state().mode,
                 capture: self
                     .shared
                     .capture_status
@@ -703,19 +920,189 @@ impl Handler for SvcHandler {
                 let inner = self.shared.inner();
                 Ok(Response::Settings(inner.settings.clone()))
             }
-            Request::GetAskQueue => Ok(Response::AskQueue { pending: vec![] }),
+            Request::GetAskQueue => {
+                let inner = self.shared.inner();
+                Ok(Response::AskQueue {
+                    pending: inner.ask.pending().to_vec(),
+                })
+            }
             Request::MarkAlerts { sel, read } => {
                 let mut inner = self.shared.inner();
                 let n = inner.db.mark_alerts(&sel, read).map_err(db_err)?;
                 log::debug!("marked {n} alerts read={read}");
                 Ok(Response::Ok)
             }
+            Request::SetMode { mode, keep_rules } => {
+                let mut inner = self.shared.inner();
+                if !keep_rules {
+                    let gone = inner.rules.reset();
+                    if !gone.is_empty() {
+                        inner.db.delete_all_rules().map_err(db_err)?;
+                    }
+                    log::info!("firewall reset ({mode:?} switch without keeping rules)");
+                }
+                let known = inner.db.known_app_paths().map_err(db_err)?;
+                let change = inner.rules.set_mode(mode, &known);
+                for r in &change.created {
+                    inner.db.save_rule(r).map_err(db_err)?;
+                }
+                let state = inner.rules.state().clone();
+                inner.db.save_fw_state(&state).map_err(db_err)?;
+                reconcile_filters(&mut inner);
+                if !change.created.is_empty() {
+                    log::info!(
+                        "mode {mode:?}: {} known apps permitted automatically",
+                        change.created.len()
+                    );
+                }
+                log::info!("firewall mode set to {mode:?}");
+                drop(inner);
+                Ok(firewall_changed(&self.shared, change.created))
+            }
+            Request::SetFirewallEnabled { on } => {
+                let mut inner = self.shared.inner();
+                inner.rules.set_enabled(on);
+                let state = inner.rules.state().clone();
+                inner.db.save_fw_state(&state).map_err(db_err)?;
+                reconcile_filters(&mut inner);
+                log::info!("firewall {}", if on { "enabled" } else { "disabled" });
+                drop(inner);
+                Ok(firewall_changed(&self.shared, vec![]))
+            }
+            Request::SetRule {
+                app,
+                inbound,
+                outbound,
+            } => {
+                let mut inner = self.shared.inner();
+                let rule = inner
+                    .rules
+                    .set_rule(&app, inbound, outbound, Origin::User)
+                    .map_err(|e| IpcError::new(ErrorCode::BadRequest, e.to_string()))?;
+                inner.db.save_rule(&rule).map_err(db_err)?;
+                let resolved = inner.ask.resolve_app(&app);
+                reconcile_filters(&mut inner);
+                log::info!(
+                    "rule for {}: in {:?}, out {:?}",
+                    rule.app,
+                    rule.inbound,
+                    rule.outbound
+                );
+                drop(inner);
+                for r in resolved {
+                    self.shared.broadcast(Event::AskResolved {
+                        ask_id: r.id,
+                        decision: None,
+                    });
+                }
+                Ok(firewall_changed(&self.shared, vec![rule]))
+            }
+            Request::RemoveRule { app } => {
+                let mut inner = self.shared.inner();
+                let rule = inner
+                    .rules
+                    .remove_rule(&app)
+                    .map_err(|e| IpcError::new(ErrorCode::BadRequest, e.to_string()))?;
+                inner.db.delete_rule(&rule.app).map_err(db_err)?;
+                let resolved = inner.ask.resolve_app(&app);
+                reconcile_filters(&mut inner);
+                log::info!("rule for {} removed", rule.app);
+                drop(inner);
+                for r in resolved {
+                    self.shared.broadcast(Event::AskResolved {
+                        ask_id: r.id,
+                        decision: None,
+                    });
+                }
+                Ok(firewall_changed(&self.shared, vec![]))
+            }
+            Request::ResetFirewall => {
+                let mut inner = self.shared.inner();
+                let gone = inner.rules.reset();
+                let n = inner.db.delete_all_rules().map_err(db_err)?;
+                let mut resolved = Vec::new();
+                for r in &gone {
+                    resolved.extend(inner.ask.resolve_app(&r.app));
+                }
+                reconcile_filters(&mut inner);
+                log::info!("firewall rules reset ({n} rules removed)");
+                drop(inner);
+                for r in resolved {
+                    self.shared.broadcast(Event::AskResolved {
+                        ask_id: r.id,
+                        decision: None,
+                    });
+                }
+                Ok(firewall_changed(&self.shared, vec![]))
+            }
+            Request::AnswerAsk {
+                ask_id,
+                decision,
+                remember,
+            } => {
+                let mut inner = self.shared.inner();
+                let outcome = inner
+                    .ask
+                    .answer(ask_id, decision, remember)
+                    .map_err(|e| IpcError::new(ErrorCode::BadRequest, e.to_string()))?;
+                let app = outcome.request.app.clone();
+                let dir = outcome.request.direction;
+                if let Some((action, ttl)) = outcome.rule {
+                    if outcome.remember {
+                        // Remembered answers are permanent and only for the asked direction;
+                        // the other direction keeps whatever rule it had.
+                        let cur = inner.rules.rule(&app).cloned();
+                        let (inb, outb) = match dir {
+                            Direction::In => (
+                                action,
+                                cur.as_ref()
+                                    .map(|r| r.outbound)
+                                    .unwrap_or(RuleAction::Default),
+                            ),
+                            Direction::Out => (
+                                cur.as_ref()
+                                    .map(|r| r.inbound)
+                                    .unwrap_or(RuleAction::Default),
+                                action,
+                            ),
+                        };
+                        let rule = inner
+                            .rules
+                            .set_rule(&app, inb, outb, Origin::Ask)
+                            .map_err(|e| IpcError::new(ErrorCode::BadRequest, e.to_string()))?;
+                        inner.db.save_rule(&rule).map_err(db_err)?;
+                    } else {
+                        let rule = inner
+                            .rules
+                            .set_temporary(&app, dir, action, ttl.unwrap_or(0))
+                            .map_err(|e| IpcError::new(ErrorCode::BadRequest, e.to_string()))?;
+                        inner.db.save_rule(&rule).map_err(db_err)?;
+                    }
+                    reconcile_filters(&mut inner);
+                }
+                log::info!(
+                    "ask {ask_id} answered {decision:?} for {app} ({dir:?}), remember={remember}"
+                );
+                drop(inner);
+                self.shared.broadcast(Event::AskResolved {
+                    ask_id,
+                    decision: Some(decision),
+                });
+                Ok(firewall_changed(&self.shared, vec![]))
+            }
+            Request::SetEssentials { paths } => {
+                let mut inner = self.shared.inner();
+                inner.rules.set_essentials(&paths);
+                let state = inner.rules.state().clone();
+                inner.db.save_fw_state(&state).map_err(db_err)?;
+                reconcile_filters(&mut inner);
+                log::info!("essentials updated ({} entries)", paths.len());
+                drop(inner);
+                Ok(firewall_changed(&self.shared, vec![]))
+            }
             r if r.is_mutating() => Err(IpcError::new(
                 ErrorCode::NotImplemented,
-                format!(
-                    "{} is accepted on this pipe but firewall control arrives in M7",
-                    r.name()
-                ),
+                format!("{} is not implemented yet", r.name()),
             )),
             r => Err(IpcError::new(
                 ErrorCode::NotImplemented,

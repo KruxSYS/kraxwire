@@ -1,0 +1,542 @@
+//! Windows Filtering Platform (WFP) backend for the firewall.
+//!
+//! Kraxwire installs one persistent provider and sublayer with fixed GUIDs, and persistent
+//! filters whose keys are the deterministic UUIDs from [`kraxwire_core::rules`]. The filter
+//! set is always derived from the rules DB, and [`Wfp::reconcile`] makes the installed set
+//! match it exactly, so a crash or a reboot cannot leave stale rules behind.
+//!
+//! Ask-to-connect works through WFP net events: the engine is told to collect them, a
+//! subscription delivers CLASSIFY_DROP events for Kraxwire's own filters, and the callback
+//! maps the filter id back to the catch-all spec and pushes the app/direction/remote to the
+//! service.
+//!
+//! Loopback and essential apps are permit filters above the Block-all catch-all in the same
+//! sublayer, so their higher weight wins without a packet-level exception list.
+
+use std::collections::HashMap;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::{Arc, Mutex};
+
+use crossbeam_channel::Sender;
+use kraxwire_core::model::Direction;
+use kraxwire_core::rules::{FilterKind, FilterSpec, Layer, PROVIDER_KEY, SUBLAYER_KEY};
+use uuid::Uuid;
+use windows::core::{GUID, PCWSTR, PWSTR};
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
+use windows::Win32::System::Rpc::SEC_WINNT_AUTH_IDENTITY_W;
+
+/// `ERROR_SUCCESS`.
+const SUCCESS: u32 = 0;
+/// `ERROR_ALREADY_EXISTS` — provider/sublayer are already installed.
+const ERROR_ALREADY_EXISTS: u32 = 183;
+
+/// Weight of the Kraxwire sublayer: above the built-in endpoint sublayers.
+const SUBLAYER_WEIGHT: u16 = 0x7000;
+
+/// Message from the WFP event callback to the service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WfpEvent {
+    /// A connection of `app` was dropped by the Ask-to-connect catch-all.
+    AskDrop {
+        app: String,
+        direction: Direction,
+        remote: String,
+    },
+}
+
+struct CbCtx {
+    tx: Sender<WfpEvent>,
+    /// filter id → (kind, layer) of every installed Kraxwire filter.
+    filters: Mutex<HashMap<u64, (FilterKind, Layer)>>,
+}
+
+fn guid(u: Uuid) -> GUID {
+    GUID::from_u128(u.as_u128())
+}
+
+fn uuid(g: &GUID) -> Uuid {
+    Uuid::from_u128(g.to_u128())
+}
+
+fn layer_key(l: Layer) -> GUID {
+    match l {
+        Layer::ConnectV4 => FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+        Layer::ConnectV6 => FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+        Layer::RecvAcceptV4 => FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
+        Layer::RecvAcceptV6 => FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn err(what: &str, rc: u32) -> String {
+    format!("{what} failed with WFP error {rc}")
+}
+
+/// Decode an app-id blob (a NUL-terminated UTF-16 file name).
+fn blob_path(blob: &FWP_BYTE_BLOB) -> Option<String> {
+    if blob.data.is_null() || blob.size < 2 {
+        return None;
+    }
+    let n = blob.size as usize / 2;
+    let words = unsafe { std::slice::from_raw_parts(blob.data as *const u16, n) };
+    let end = words.iter().position(|w| *w == 0).unwrap_or(n);
+    if end == 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&words[..end]))
+}
+
+unsafe extern "system" fn on_net_event(
+    context: *mut core::ffi::c_void,
+    event: *const FWPM_NET_EVENT5,
+) {
+    if context.is_null() || event.is_null() {
+        return;
+    }
+    let ctx = unsafe { &*(context as *const CbCtx) };
+    let ev = unsafe { &*event };
+    if ev.r#type != FWPM_NET_EVENT_TYPE_CLASSIFY_DROP {
+        return;
+    }
+    let drop = unsafe { ev.Anonymous.classifyDrop.as_ref() };
+    let Some(drop) = drop else { return };
+    let kind = {
+        let map = match ctx.filters.lock() {
+            Ok(m) => m,
+            Err(p) => p.into_inner(),
+        };
+        map.get(&drop.filterId).copied()
+    };
+    // Only the Ask catch-all needs a prompt; blocks installed from rules are silent.
+    let Some((FilterKind::AskCatchAll, layer)) = kind else {
+        return;
+    };
+    let Some(app) = blob_path(&ev.header.appId) else {
+        return;
+    };
+    let remote = remote_endpoint(&ev.header);
+    let _ = ctx.tx.send(WfpEvent::AskDrop {
+        app,
+        direction: layer.direction(),
+        remote,
+    });
+}
+
+/// `ip:port` of the remote side of a net event.
+fn remote_endpoint(h: &FWPM_NET_EVENT_HEADER3) -> String {
+    // WFP stores ports in network byte order.
+    let port = u16::from_be(h.remotePort);
+    if h.ipVersion == FWP_IP_VERSION_V4 {
+        let raw = unsafe { h.Anonymous2.remoteAddrV4 };
+        let ip = Ipv4Addr::from(raw.to_ne_bytes());
+        format!("{ip}:{port}")
+    } else if h.ipVersion == FWP_IP_VERSION_V6 {
+        let raw = unsafe { h.Anonymous2.remoteAddrV6 };
+        let ip = Ipv6Addr::from(raw.byteArray16);
+        format!("[{ip}]:{port}")
+    } else {
+        String::new()
+    }
+}
+
+/// An open WFP engine with Kraxwire's provider/sublayer installed.
+///
+/// The engine handle is a plain `HANDLE` (a raw pointer), which the compiler cannot prove
+/// `Send`. The WFP engine handle is usable from any thread; the service only touches a `Wfp`
+/// while holding the state mutex.
+pub struct Wfp {
+    engine: HANDLE,
+    provider: GUID,
+    /// filter key → filter id.
+    filter_ids: HashMap<Uuid, u64>,
+    ctx: Arc<CbCtx>,
+    sub_handle: Option<HANDLE>,
+}
+
+fn open_engine() -> Result<HANDLE, String> {
+    let session = FWPM_SESSION0 {
+        flags: 0,
+        txnWaitTimeoutInMSec: 0,
+        ..Default::default()
+    };
+    let mut engine = HANDLE::default();
+    let rc = unsafe {
+        FwpmEngineOpen0(
+            PCWSTR::null(),
+            0, // RPC_C_AUTHN_WINNT
+            None::<*const SEC_WINNT_AUTH_IDENTITY_W>,
+            Some(&session),
+            &mut engine,
+        )
+    };
+    if rc != SUCCESS {
+        return Err(err("FwpmEngineOpen0", rc));
+    }
+    Ok(engine)
+}
+
+fn set_uint32_option(engine: HANDLE, option: FWPM_ENGINE_OPTION, value: u32) -> u32 {
+    let v = FWP_VALUE0 {
+        r#type: FWP_UINT32,
+        Anonymous: FWP_VALUE0_0 { uint32: value },
+    };
+    unsafe { FwpmEngineSetOption0(engine, option, &v) }
+}
+
+impl Wfp {
+    /// Open the engine, install the provider/sublayer and subscribe to drop events.
+    pub fn open(tx: Sender<WfpEvent>) -> Result<Wfp, String> {
+        let engine = open_engine()?;
+        // Net events are what makes Ask to connect possible.
+        let rc = set_uint32_option(engine, FWPM_ENGINE_COLLECT_NET_EVENTS, 1);
+        if rc != SUCCESS {
+            log::warn!(
+                "enabling WFP net events failed ({}); Ask to connect will not prompt",
+                rc
+            );
+        }
+        let rc = set_uint32_option(engine, FWPM_ENGINE_NET_EVENT_MATCH_ANY_KEYWORDS, 1);
+        if rc != SUCCESS {
+            log::warn!("WFP match-any-keywords failed ({rc})");
+        }
+
+        let provider = guid(PROVIDER_KEY);
+        ensure_provider(engine, provider)?;
+        ensure_sublayer(engine, provider)?;
+
+        let ctx = Arc::new(CbCtx {
+            tx,
+            filters: Mutex::new(HashMap::new()),
+        });
+        let mut sub = HANDLE::default();
+        let subscription = FWPM_NET_EVENT_SUBSCRIPTION0 {
+            enumTemplate: std::ptr::null_mut(),
+            ..Default::default()
+        };
+        let rc = unsafe {
+            FwpmNetEventSubscribe4(
+                engine,
+                &subscription,
+                Some(on_net_event),
+                Some(Arc::as_ptr(&ctx) as *const core::ffi::c_void),
+                &mut sub,
+            )
+        };
+        if rc != SUCCESS {
+            log::warn!("WFP net event subscription failed ({rc}); Ask to connect will not prompt");
+        }
+        Ok(Wfp {
+            engine,
+            provider,
+            filter_ids: HashMap::new(),
+            ctx,
+            sub_handle: (rc == SUCCESS).then_some(sub),
+        })
+    }
+
+    /// Make the installed filter set exactly `desired`.
+    pub fn reconcile(&mut self, desired: &[FilterSpec]) -> Result<(), String> {
+        let installed = self.installed()?;
+        let installed_keys: std::collections::BTreeSet<Uuid> =
+            installed.iter().map(|(_, k)| *k).collect();
+        let want: std::collections::BTreeSet<Uuid> = desired.iter().map(|s| s.key).collect();
+
+        // Remove anything Kraxwire installed that the rules no longer ask for.
+        for (id, key) in &installed {
+            if !want.contains(key) {
+                let rc = unsafe { FwpmFilterDeleteById0(self.engine, *id) };
+                if rc != SUCCESS {
+                    log::warn!("deleting filter {key} ({id}) failed: {rc}");
+                }
+            }
+        }
+
+        self.filter_ids.clear();
+        {
+            let mut map = self.ctx.filters.lock().unwrap_or_else(|e| e.into_inner());
+            map.clear();
+        }
+        let mut first_err = None;
+        for spec in desired {
+            // "System" is a display key, not a file; kernel sockets are not subject to ALE
+            // authorization and need no filter.
+            if spec.app.as_deref() == Some(kraxwire_core::model::SYSTEM_APP) {
+                continue;
+            }
+            let id = match installed.iter().find(|(_, k)| *k == spec.key) {
+                Some((id, _)) => *id,
+                None => match self.add_filter(spec) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        log::error!("installing filter {spec:?} failed: {e}");
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                        continue;
+                    }
+                },
+            };
+            self.filter_ids.insert(spec.key, id);
+            let mut map = self.ctx.filters.lock().unwrap_or_else(|e| e.into_inner());
+            map.insert(id, (spec.kind, spec.layer));
+        }
+
+        let removed = installed.iter().filter(|(_, k)| !want.contains(k)).count();
+        log::info!(
+            "WFP reconciled: {} desired ({} new), {removed} removed, {} active",
+            desired.len(),
+            desired.len() - installed_keys.intersection(&want).count(),
+            self.filter_ids.len()
+        );
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    /// Filters currently installed under the Kraxwire provider.
+    fn installed(&self) -> Result<Vec<(u64, Uuid)>, String> {
+        let mut provider = self.provider;
+        let mut template = FWPM_FILTER_ENUM_TEMPLATE0 {
+            providerKey: &mut provider,
+            enumType: FWP_FILTER_ENUM_FULLY_CONTAINED,
+            actionMask: 0xffff_ffff,
+            ..Default::default()
+        };
+        let mut eh = HANDLE::default();
+        let rc = unsafe { FwpmFilterCreateEnumHandle0(self.engine, Some(&template), &mut eh) };
+        // Keep the compiler from warning about the mutable borrow through a raw pointer.
+        let _ = &mut template;
+        if rc != SUCCESS {
+            return Err(err("FwpmFilterCreateEnumHandle0", rc));
+        }
+        let mut out = Vec::new();
+        loop {
+            let mut entries: *mut *mut FWPM_FILTER0 = std::ptr::null_mut();
+            let mut n = 0u32;
+            let rc = unsafe { FwpmFilterEnum0(self.engine, eh, 128, &mut entries, &mut n) };
+            if rc != SUCCESS {
+                unsafe {
+                    let _ = FwpmFilterDestroyEnumHandle0(self.engine, eh);
+                }
+                return Err(err("FwpmFilterEnum0", rc));
+            }
+            if n == 0 {
+                break;
+            }
+            for i in 0..n as usize {
+                let f = unsafe { *entries.add(i) };
+                if f.is_null() {
+                    continue;
+                }
+                let f = unsafe { &*f };
+                out.push((f.filterId, uuid(&f.filterKey)));
+            }
+            let mut p = entries as *mut core::ffi::c_void;
+            unsafe { FwpmFreeMemory0(&mut p) };
+        }
+        unsafe {
+            let _ = FwpmFilterDestroyEnumHandle0(self.engine, eh);
+        }
+        Ok(out)
+    }
+
+    fn add_filter(&self, spec: &FilterSpec) -> Result<u64, String> {
+        let mut name = wide(&format!("Kraxwire {:?}", spec.kind));
+        let mut desc = wide(&format!("{:?} on {:?}", spec.kind, spec.layer));
+
+        let mut conditions: Vec<FWPM_FILTER_CONDITION0> = Vec::new();
+        let mut appid: *mut FWP_BYTE_BLOB = std::ptr::null_mut();
+        if let Some(app) = &spec.app {
+            let path = wide(app);
+            let rc = unsafe { FwpmGetAppIdFromFileName0(PCWSTR(path.as_ptr()), &mut appid) };
+            if rc != SUCCESS {
+                return Err(err(&format!("FwpmGetAppIdFromFileName0({app})"), rc));
+            }
+            conditions.push(FWPM_FILTER_CONDITION0 {
+                fieldKey: FWPM_CONDITION_ALE_APP_ID,
+                matchType: FWP_MATCH_EQUAL,
+                conditionValue: FWP_CONDITION_VALUE0 {
+                    r#type: FWP_BYTE_BLOB_TYPE,
+                    Anonymous: FWP_CONDITION_VALUE0_0 { byteBlob: appid },
+                },
+            });
+        } else if spec.kind == FilterKind::LoopbackPermit {
+            conditions.push(FWPM_FILTER_CONDITION0 {
+                fieldKey: FWPM_CONDITION_FLAGS,
+                matchType: FWP_MATCH_FLAGS_ALL_SET,
+                conditionValue: FWP_CONDITION_VALUE0 {
+                    r#type: FWP_UINT32,
+                    Anonymous: FWP_CONDITION_VALUE0_0 {
+                        uint32: FWP_CONDITION_FLAG_IS_LOOPBACK,
+                    },
+                },
+            });
+        }
+
+        let mut provider = self.provider;
+        let filter = FWPM_FILTER0 {
+            filterKey: guid(spec.key),
+            displayData: FWPM_DISPLAY_DATA0 {
+                name: PWSTR(name.as_mut_ptr()),
+                description: PWSTR(desc.as_mut_ptr()),
+            },
+            flags: FWPM_FILTER_FLAGS(FWPM_FILTER_FLAG_PERSISTENT.0 | FWPM_FILTER_FLAG_INDEXED.0),
+            providerKey: &mut provider,
+            layerKey: layer_key(spec.layer),
+            subLayerKey: guid(SUBLAYER_KEY),
+            weight: FWP_VALUE0 {
+                r#type: FWP_UINT8,
+                Anonymous: FWP_VALUE0_0 { uint8: spec.weight },
+            },
+            numFilterConditions: conditions.len() as u32,
+            filterCondition: conditions.as_mut_ptr(),
+            action: FWPM_ACTION0 {
+                r#type: if spec.action == kraxwire_core::rules::FilterAction::Permit {
+                    FWP_ACTION_PERMIT
+                } else {
+                    FWP_ACTION_BLOCK
+                },
+                Anonymous: FWPM_ACTION0_0 {
+                    filterType: GUID::default(),
+                },
+            },
+            ..Default::default()
+        };
+
+        let mut id = 0u64;
+        let rc = unsafe { FwpmFilterAdd0(self.engine, &filter, None, Some(&mut id)) };
+        // The app id blob belongs to the call.
+        if !appid.is_null() {
+            let mut p = appid as *mut core::ffi::c_void;
+            unsafe { FwpmFreeMemory0(&mut p) };
+        }
+        if rc != SUCCESS {
+            return Err(err(&format!("FwpmFilterAdd0({:?})", spec.kind), rc));
+        }
+        Ok(id)
+    }
+
+    /// Delete every filter, the sublayer and the provider. Used by uninstall.
+    pub fn cleanup_all() -> Result<(), String> {
+        let engine = open_engine()?;
+        let mut provider = guid(PROVIDER_KEY);
+
+        // Filters first: a sublayer cannot be deleted while filters reference it.
+        let mut template = FWPM_FILTER_ENUM_TEMPLATE0 {
+            providerKey: &mut provider,
+            enumType: FWP_FILTER_ENUM_FULLY_CONTAINED,
+            actionMask: 0xffff_ffff,
+            ..Default::default()
+        };
+        let mut eh = HANDLE::default();
+        let rc = unsafe { FwpmFilterCreateEnumHandle0(engine, Some(&template), &mut eh) };
+        let _ = &mut template;
+        if rc == SUCCESS {
+            loop {
+                let mut entries: *mut *mut FWPM_FILTER0 = std::ptr::null_mut();
+                let mut n = 0u32;
+                let rc = unsafe { FwpmFilterEnum0(engine, eh, 128, &mut entries, &mut n) };
+                if rc != SUCCESS || n == 0 {
+                    break;
+                }
+                for i in 0..n as usize {
+                    let f = unsafe { *entries.add(i) };
+                    if !f.is_null() {
+                        let id = unsafe { (*f).filterId };
+                        unsafe { FwpmFilterDeleteById0(engine, id) };
+                    }
+                }
+                let mut p = entries as *mut core::ffi::c_void;
+                unsafe { FwpmFreeMemory0(&mut p) };
+            }
+            unsafe {
+                let _ = FwpmFilterDestroyEnumHandle0(engine, eh);
+            }
+        }
+
+        let mut sub = guid(SUBLAYER_KEY);
+        let mut prov = guid(PROVIDER_KEY);
+        let rc_sub = unsafe { FwpmSubLayerDeleteByKey0(engine, &sub) };
+        let rc_prov = unsafe { FwpmProviderDeleteByKey0(engine, &prov) };
+        // ERROR_NOT_FOUND (1168) is fine: already clean.
+        if rc_sub != SUCCESS && rc_sub != 1168 {
+            log::warn!("deleting Kraxwire sublayer failed: {rc_sub}");
+        }
+        if rc_prov != SUCCESS && rc_prov != 1168 {
+            log::warn!("deleting Kraxwire provider failed: {rc_prov}");
+        }
+        unsafe {
+            let _ = FwpmEngineClose0(engine);
+        }
+        let _ = (&mut sub, &mut prov);
+        Ok(())
+    }
+}
+
+unsafe impl Send for Wfp {}
+
+impl Drop for Wfp {
+    fn drop(&mut self) {
+        if let Some(sub) = self.sub_handle.take() {
+            unsafe {
+                let _ = FwpmNetEventUnsubscribe0(self.engine, sub);
+            }
+        }
+        unsafe {
+            let _ = FwpmEngineClose0(self.engine);
+        }
+        // Persistent filters stay installed on purpose: blocked apps must stay blocked while
+        // the service is down. `cleanup_all` removes them on uninstall.
+    }
+}
+
+fn ensure_provider(engine: HANDLE, key: GUID) -> Result<(), String> {
+    let mut name = wide("Kraxwire Firewall");
+    let mut desc = wide("Firewall rules and Ask to connect");
+    let provider = FWPM_PROVIDER0 {
+        providerKey: key,
+        displayData: FWPM_DISPLAY_DATA0 {
+            name: PWSTR(name.as_mut_ptr()),
+            description: PWSTR(desc.as_mut_ptr()),
+        },
+        flags: FWPM_PROVIDER_FLAG_PERSISTENT,
+        serviceName: PWSTR(std::ptr::null_mut()),
+        ..Default::default()
+    };
+    let rc = unsafe { FwpmProviderAdd0(engine, &provider, None) };
+    if rc == SUCCESS || rc == ERROR_ALREADY_EXISTS {
+        Ok(())
+    } else {
+        Err(err("FwpmProviderAdd0", rc))
+    }
+}
+
+fn ensure_sublayer(engine: HANDLE, provider: GUID) -> Result<(), String> {
+    let mut name = wide("Kraxwire Firewall Sublayer");
+    let mut desc = wide("Kraxwire per-app filters");
+    let mut provider = provider;
+    let mut key = guid(SUBLAYER_KEY);
+    let sublayer = FWPM_SUBLAYER0 {
+        subLayerKey: key,
+        displayData: FWPM_DISPLAY_DATA0 {
+            name: PWSTR(name.as_mut_ptr()),
+            description: PWSTR(desc.as_mut_ptr()),
+        },
+        flags: FWPM_SUBLAYER_FLAG_PERSISTENT,
+        providerKey: &mut provider,
+        weight: SUBLAYER_WEIGHT,
+        ..Default::default()
+    };
+    let rc = unsafe { FwpmSubLayerAdd0(engine, &sublayer, None) };
+    let _ = &mut key;
+    if rc == SUCCESS || rc == ERROR_ALREADY_EXISTS {
+        Ok(())
+    } else {
+        Err(err("FwpmSubLayerAdd0", rc))
+    }
+}

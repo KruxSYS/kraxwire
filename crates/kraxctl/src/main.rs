@@ -18,10 +18,16 @@
 //! 4 service not running.
 
 use kraxwire_core::aggregate::{DirFilter, GraphFilter, GraphScale, UsageGroup, UsageQuery};
-use kraxwire_core::ipc::{AlertQuery, FirewallMode, NetFilter, PipeKind, Request};
+use kraxwire_core::ipc::{
+    AlertQuery, AskDecision, FirewallMode, NetFilter, PipeKind, Request, RuleAction,
+};
 use kraxwire_core::traffic_type::TrafficType;
 
-const USAGE: &str = "usage: kraxctl [--pipe ctl|view] <status|live|usage|apps|graph|connections|alerts|adapters|mode>";
+const USAGE: &str = "usage: kraxctl [--pipe ctl|view] <status|live|usage|apps|graph|connections|alerts|adapters|mode|firewall|rule|rules|ask|reset>
+  mode <click|ask|blockall|on|off>
+  firewall <on|off>
+  rule <allow|block|default|remove> <path> [in|out|both]
+  ask [<id> <allow|block|later> [remember]]";
 
 enum Action {
     One(Request),
@@ -170,18 +176,98 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
                 i += 1;
                 let m = rest
                     .get(i)
-                    .ok_or_else(|| "mode needs click|ask|blockall".to_string())?;
-                let mode = match *m {
-                    "click" => FirewallMode::ClickToBlock,
-                    "ask" => FirewallMode::AskToConnect,
-                    "blockall" => FirewallMode::BlockAll,
-                    "off" => FirewallMode::ClickToBlock,
-                    other => return Err(format!("unknown mode {other}")),
-                };
-                action = Some(Action::One(Request::SetMode {
-                    mode,
-                    keep_rules: true,
+                    .ok_or_else(|| "mode needs click|ask|blockall|on|off".to_string())?;
+                action = Some(Action::One(match *m {
+                    "off" | "disabled" => Request::SetFirewallEnabled { on: false },
+                    "on" | "enabled" => Request::SetFirewallEnabled { on: true },
+                    other => {
+                        let mode = match other {
+                            "click" => FirewallMode::ClickToBlock,
+                            "ask" => FirewallMode::AskToConnect,
+                            "blockall" => FirewallMode::BlockAll,
+                            _ => return Err(format!("unknown mode {other}")),
+                        };
+                        Request::SetMode {
+                            mode,
+                            keep_rules: true,
+                        }
+                    }
                 }));
+            }
+            "firewall" => {
+                i += 1;
+                let on = match *rest.get(i).ok_or("firewall needs on|off")? {
+                    "on" => true,
+                    "off" => false,
+                    other => return Err(format!("firewall needs on|off, not {other}")),
+                };
+                action = Some(Action::One(Request::SetFirewallEnabled { on }));
+            }
+            "rules" => action = Some(Action::One(Request::GetRules)),
+            "reset" => action = Some(Action::One(Request::ResetFirewall)),
+            "rule" => {
+                let act = *rest
+                    .get(i + 1)
+                    .ok_or("rule needs <allow|block|default|remove> <path> [in|out|both]")?;
+                let path = rest
+                    .get(i + 2)
+                    .ok_or("rule needs an executable path")?
+                    .to_string();
+                let dir = rest
+                    .get(i + 3)
+                    .copied()
+                    .filter(|d| matches!(*d, "in" | "out" | "both"));
+                i += 2 + usize::from(dir.is_some());
+                action = Some(Action::One(if act == "remove" {
+                    Request::RemoveRule { app: path }
+                } else {
+                    let a = match act {
+                        "allow" => RuleAction::Allow,
+                        "block" => RuleAction::Block,
+                        "default" => RuleAction::Default,
+                        other => {
+                            return Err(format!(
+                                "unknown rule action {other} (allow|block|default|remove)"
+                            ))
+                        }
+                    };
+                    let (inbound, outbound) = match dir.unwrap_or("both") {
+                        "in" => (a, RuleAction::Default),
+                        "out" => (RuleAction::Default, a),
+                        _ => (a, a),
+                    };
+                    Request::SetRule {
+                        app: path,
+                        inbound,
+                        outbound,
+                    }
+                }));
+            }
+            "ask" => {
+                // `ask` lists the queue; `ask <id> <allow|block|later> [remember]` answers.
+                let id = rest.get(i + 1).and_then(|s| s.parse::<u64>().ok());
+                match id {
+                    Some(id) => {
+                        let word = *rest
+                            .get(i + 2)
+                            .ok_or("ask needs <id> <allow|block|later>")?;
+                        let decision = match word {
+                            "allow" => AskDecision::Allow,
+                            "block" => AskDecision::Block,
+                            "later" | "asklater" => AskDecision::AskLater,
+                            other => return Err(format!("unknown ask answer {other}")),
+                        };
+                        let remember =
+                            matches!(rest.get(i + 3), Some(&"remember") | Some(&"--remember"));
+                        i += 2 + usize::from(remember);
+                        action = Some(Action::One(Request::AnswerAsk {
+                            ask_id: id,
+                            decision,
+                            remember,
+                        }));
+                    }
+                    None => action = Some(Action::One(Request::GetAskQueue)),
+                }
             }
             "--since" | "--until" => {
                 i += 1;

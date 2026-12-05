@@ -159,7 +159,9 @@ fn uninstall() -> anyhow::Result<()> {
         wait_for(&svc, ServiceState::Stopped, Duration::from_secs(20))?;
         println!("stopped {SERVICE_NAME}");
     }
-    // M7 adds: remove every WFP filter, the sublayer and the provider here.
+    if let Err(e) = kraxwire_win::wfp::Wfp::cleanup_all() {
+        eprintln!("warning: removing Kraxwire WFP objects failed: {e}");
+    }
     svc.delete().map_err(|e| friendly(e, "delete service"))?;
     println!(
         "uninstalled {SERVICE_NAME} (data in {} kept)",

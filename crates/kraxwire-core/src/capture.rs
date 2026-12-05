@@ -124,6 +124,11 @@ impl ProcCache {
         }
     }
 
+    /// The cached app of `pid`, if it was resolved (no resolver call).
+    pub fn peek(&self, pid: u32) -> Option<&str> {
+        self.map.get(&pid).map(|p| p.app.as_str())
+    }
+
     /// Drop a cached entry (process start/stop event), so a reused PID is re-resolved.
     pub fn forget(&mut self, pid: u32) {
         self.map.remove(&pid);
@@ -178,6 +183,11 @@ impl Capture {
 
     pub fn on_process_stop(&mut self, pid: u32) {
         self.procs.forget(pid);
+    }
+
+    /// App key last resolved for `pid`, used to end temporary Ask answers on app exit.
+    pub fn app_for_pid(&self, pid: u32) -> Option<String> {
+        self.procs.peek(pid).map(str::to_owned)
     }
 
     pub fn on_dns(&mut self, and: &crate::model::DnsAnswer) {
@@ -251,6 +261,28 @@ mod tests {
             remote_port: port,
             size,
         }
+    }
+
+    #[test]
+    fn app_for_pid_peeks_the_resolved_process() {
+        let c = FakeClock::at(1_000);
+        let mut cap = Capture::new(c, 300);
+        let mut r = resolver();
+        assert_eq!(cap.app_for_pid(100), None);
+        cap.on_net_event(
+            &ev(
+                1_000,
+                100,
+                Direction::Out,
+                Ipv4Addr::new(1, 1, 1, 1),
+                443,
+                1,
+            ),
+            &mut r,
+        );
+        assert_eq!(cap.app_for_pid(100).as_deref(), Some(r"c:\tools\curl.exe"));
+        cap.on_process_stop(100);
+        assert_eq!(cap.app_for_pid(100), None);
     }
 
     #[test]
