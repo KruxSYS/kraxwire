@@ -27,12 +27,19 @@ const USAGE: &str = "usage: kraxctl [--pipe ctl|view] <status|live|usage|apps|gr
   mode <click|ask|blockall|on|off>
   firewall <on|off>
   rule <allow|block|default|remove> <path> [in|out|both]
-  ask [<id> <allow|block|later> [remember]]";
+  ask [<id> <allow|block|later> [remember]]
+  essentials <path>...   (replaces the list)
+  events [--seconds N]   (Ask/Firewall/Alerts/Apps events as JSON lines)";
 
 enum Action {
     One(Request),
     #[cfg_attr(not(windows), allow(dead_code))]
     Live {
+        seconds: u64,
+    },
+    /// Print Ask/Firewall/Alerts/Apps events as JSON lines.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Events {
         seconds: u64,
     },
 }
@@ -136,6 +143,7 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
                 }))
             }
             "live" => action = Some(Action::Live { seconds }),
+            "events" => action = Some(Action::Events { seconds }),
             "usage" => {
                 action = Some(Action::One(Request::GetUsage {
                     query: usage_query_at(last, group, dir, net, app_filter.clone(), since, until),
@@ -204,6 +212,15 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
                 action = Some(Action::One(Request::SetFirewallEnabled { on }));
             }
             "rules" => action = Some(Action::One(Request::GetRules)),
+            "essentials" => {
+                // Replaces the whole list: `essentials system c:\x\a.exe ...`.
+                let paths: Vec<String> = rest[i + 1..].iter().map(|s| s.to_string()).collect();
+                if paths.is_empty() {
+                    return Err("essentials needs the full list of paths".into());
+                }
+                i = rest.len();
+                action = Some(Action::One(Request::SetEssentials { paths }));
+            }
             "reset" => action = Some(Action::One(Request::ResetFirewall)),
             "rule" => {
                 let act = *rest
@@ -322,6 +339,9 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
                     .map_err(|_| "--seconds needs a number".to_string())?;
                 if matches!(action, Some(Action::Live { .. })) {
                     action = Some(Action::Live { seconds });
+                }
+                if matches!(action, Some(Action::Events { .. })) {
+                    action = Some(Action::Events { seconds });
                 }
             }
             "--group" => {
@@ -474,6 +494,7 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
             })
         }
         Some(Action::Live { .. }) => Action::Live { seconds },
+        Some(Action::Events { .. }) => Action::Events { seconds },
         Some(other) => other,
         None => return Err(USAGE.to_string()),
     };
@@ -525,7 +546,7 @@ fn run(cmd: Cmd) -> i32 {
         } else {
             PipeKind::View
         }),
-        Action::Live { .. } => cmd.pipe.unwrap_or(PipeKind::View),
+        Action::Live { .. } | Action::Events { .. } => cmd.pipe.unwrap_or(PipeKind::View),
     };
     let mut c = match connect(pipe_kind) {
         Ok(c) => c,
@@ -594,6 +615,27 @@ fn run(cmd: Cmd) -> i32 {
                         );
                     }
                     Ok(_) => {}
+                    Err(e) => {
+                        eprintln!("event stream: {e}");
+                        return 1;
+                    }
+                }
+            }
+            0
+        }
+        Action::Events { seconds } => {
+            if let Err(e) = c.request(Request::Subscribe {
+                topics: vec![Topic::Ask, Topic::Firewall, Topic::Alerts, Topic::Apps],
+            }) {
+                eprintln!("subscribe: {e}");
+                return 1;
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+            while std::time::Instant::now() < deadline {
+                match c.recv_event() {
+                    Ok(ev) => {
+                        println!("{}", serde_json::to_string(&ev).unwrap_or_default());
+                    }
                     Err(e) => {
                         eprintln!("event stream: {e}");
                         return 1;

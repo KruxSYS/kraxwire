@@ -58,6 +58,45 @@ pub fn resolve_pid(pid: u32) -> Option<ResolvedProc> {
     }
 }
 
+/// App keys of running processes whose file name is one of `names` (lower-case file names).
+/// The snapshot only gives file names, so only candidates are resolved to full paths.
+pub fn running_apps(names: &[&str]) -> std::collections::HashSet<String> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut out = std::collections::HashSet::new();
+    if names.is_empty() {
+        return out;
+    }
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return out;
+        };
+        let mut e = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok {
+            let end = e
+                .szExeFile
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(e.szExeFile.len());
+            let exe = String::from_utf16_lossy(&e.szExeFile[..end]).to_lowercase();
+            if names.contains(&exe.as_str()) {
+                if let Some(p) = resolve_pid(e.th32ProcessID) {
+                    out.insert(p.app);
+                }
+            }
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    out
+}
+
 /// `kraxwire_core::capture::ProcResolver` backed by the live process list.
 #[derive(Debug, Default)]
 pub struct WindowsResolver;

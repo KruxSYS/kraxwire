@@ -6,6 +6,7 @@
 //! kraxwire-service start|stop  control the service
 //! kraxwire-service status      SCM state + a GetStatus round-trip over the view pipe
 //! kraxwire-service run         run in the console (debugging), Enter stops
+//! kraxwire-service wfp-cleanup remove all Kraxwire WFP objects (emergency revert)
 //! kraxwire-service --service   entry point used by the SCM
 //! ```
 

@@ -14,7 +14,8 @@ use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
 use crate::app::{self, App};
 
-const USAGE: &str = "usage: kraxwire-service <install|uninstall|start|stop|status|run|version>";
+const USAGE: &str =
+    "usage: kraxwire-service <install|uninstall|start|stop|status|run|wfp-cleanup|version>";
 const DESCRIPTION: &str =
     "Kraxwire network monitor and firewall: traffic capture, usage history, alerts and per-app firewall rules.";
 const ERROR_SERVICE_EXISTS: i32 = 1073;
@@ -30,6 +31,14 @@ pub fn main(args: &[String]) -> anyhow::Result<()> {
         Some("stop") => stop(),
         Some("status") => status(),
         Some("run") => run_console(),
+        Some("wfp-cleanup") => {
+            // Emergency revert: delete every Kraxwire WFP filter, the sublayer and the
+            // provider without the service. A running service re-installs them from the DB
+            // on its next change, so stop it first if the rules themselves are the problem.
+            kraxwire_win::wfp::Wfp::cleanup_all().map_err(|e| anyhow!(e))?;
+            println!("removed Kraxwire WFP filters, sublayer and provider");
+            Ok(())
+        }
         Some("version") | Some("--version") => {
             println!("kraxwire-service {VERSION}");
             Ok(())
@@ -243,11 +252,12 @@ fn status() -> anyhow::Result<()> {
     let mut c = Client::handshake(pipe, "kraxwire-service", VERSION)?;
     match c.request(Request::GetStatus)? {
         Response::Status(s) => println!(
-            "service {} protocol {} uptime {}s, firewall {}, mode {:?}, capture: {}",
+            "service {} protocol {} uptime {}s, firewall {} ({}), mode {:?}, capture: {}",
             s.service_version,
             s.proto,
             s.uptime_s,
             if s.firewall_enabled { "on" } else { "off" },
+            s.firewall,
             s.mode,
             s.capture
         ),

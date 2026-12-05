@@ -224,7 +224,7 @@ impl App {
             Ok(mut fw) => {
                 let desired = shared.inner().rules.desired_filters();
                 let status = match fw.reconcile(&desired) {
-                    Ok(()) => format!("wfp ({} filters)", desired.len()),
+                    Ok(()) => format!("wfp ({} filters)", fw.active()),
                     Err(e) => {
                         log::error!("WFP reconcile failed: {e}");
                         format!("wfp (reconcile error: {e})")
@@ -553,9 +553,14 @@ fn remote_ip(remote: &str) -> &str {
 fn reconcile_filters(inner: &mut Inner) {
     let desired = inner.rules.desired_filters();
     if let Some(fw) = &mut inner.fw {
-        if let Err(e) = fw.reconcile(&desired) {
-            log::error!("WFP reconcile failed: {e}");
-        }
+        let status = match fw.reconcile(&desired) {
+            Ok(()) => format!("wfp ({} filters)", fw.active()),
+            Err(e) => {
+                log::error!("WFP reconcile failed: {e}");
+                format!("wfp ({} filters, reconcile error: {e})", fw.active())
+            }
+        };
+        inner.fw_status = status;
     }
 }
 
@@ -581,16 +586,20 @@ fn firewall_changed(shared: &Shared, created: Vec<Rule>) -> Response {
     Response::Changed { created }
 }
 
-/// Last app of a stopping PID ended: temporary Ask answers expire with it.
-fn on_process_exit(inner: &mut Inner, pid: u32) {
-    let Some(app) = inner.capture.app_for_pid(pid) else {
-        return;
-    };
-    if inner.rules.on_app_exit(&app).is_some() {
-        let _ = inner.db.delete_rule(&app);
-        reconcile_filters(inner);
-        log::debug!("temporary Ask answer for {app} ended (process exit)");
+/// End temporary Ask answers whose app has exited; returns whether rules changed.
+fn sweep_temporary(inner: &mut Inner) -> bool {
+    let temps = inner.rules.temporary_apps();
+    if temps.is_empty() {
+        return false;
     }
+    let names: Vec<&str> = temps.iter().map(|a| app_file_name(a)).collect();
+    let running = procinfo::running_apps(&names);
+    let ended = inner.rules.sweep_temporary(&|a| running.contains(a));
+    for r in &ended {
+        let _ = inner.db.delete_rule(&r.app);
+        log::info!("temporary answer for {} ended (app exited)", r.app);
+    }
+    !ended.is_empty()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -614,8 +623,6 @@ fn capture_loop(shared: Arc<Shared>, rx: Receiver<CaptureMsg>) {
                 inner.proc_cache.forget(pid);
             }
             CaptureMsg::ProcessStop(pid) => {
-                // A temporary Ask answer ends with the process that asked.
-                on_process_exit(&mut inner, pid);
                 inner.capture.on_process_stop(pid);
                 inner.proc_cache.forget(pid);
             }
@@ -724,7 +731,9 @@ fn tick_loop(shared: Arc<Shared>) {
             // Temporary Ask answers expire after their TTL.
             if now - inner.last_expire_ts >= 5 {
                 inner.last_expire_ts = now;
-                if expire_rules(&mut inner) {
+                let expired = expire_rules(&mut inner);
+                let ended = sweep_temporary(&mut inner);
+                if expired || ended {
                     reconcile_filters(&mut inner);
                 }
             }
@@ -843,20 +852,31 @@ impl Handler for SvcHandler {
                 *self.topics.lock().unwrap_or_else(|e| e.into_inner()) = topics;
                 Ok(Response::Ok)
             }
-            Request::GetStatus => Ok(Response::Status(Status {
-                service_version: kraxwire_core::VERSION.into(),
-                proto: PROTO_VERSION,
-                uptime_s: self.shared.started.elapsed().as_secs(),
-                pipe_kind: kind,
-                firewall_enabled: self.shared.inner().rules.state().enabled,
-                mode: self.shared.inner().rules.state().mode,
-                capture: self
+            Request::GetStatus => {
+                // One lock for the whole read: `inner()` is not re-entrant, and taking it twice
+                // in one expression deadlocks the session (and with it the service).
+                let (firewall_enabled, mode, firewall) = {
+                    let inner = self.shared.inner();
+                    let st = inner.rules.state();
+                    (st.enabled, st.mode, inner.fw_status.clone())
+                };
+                let capture = self
                     .shared
                     .capture_status
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .clone(),
-            })),
+                    .clone();
+                Ok(Response::Status(Status {
+                    service_version: kraxwire_core::VERSION.into(),
+                    proto: PROTO_VERSION,
+                    uptime_s: self.shared.started.elapsed().as_secs(),
+                    pipe_kind: kind,
+                    firewall_enabled,
+                    mode,
+                    capture,
+                    firewall,
+                }))
+            }
             Request::GetGraph { scale, filter, end } => {
                 let inner = self.shared.inner();
                 let end = end.unwrap_or_else(|| self.shared.clock.now());
@@ -922,9 +942,12 @@ impl Handler for SvcHandler {
             }
             Request::GetAskQueue => {
                 let inner = self.shared.inner();
-                Ok(Response::AskQueue {
-                    pending: inner.ask.pending().to_vec(),
-                })
+                let mut pending = inner.ask.pending().to_vec();
+                // The DNS answer can be stored after the drop event: fill names late.
+                for r in pending.iter_mut().filter(|r| r.host.is_none()) {
+                    r.host = inner.db.hostname(remote_ip(&r.remote)).ok().flatten();
+                }
+                Ok(Response::AskQueue { pending })
             }
             Request::MarkAlerts { sel, read } => {
                 let mut inner = self.shared.inner();

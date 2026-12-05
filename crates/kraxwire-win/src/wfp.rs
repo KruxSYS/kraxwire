@@ -24,10 +24,20 @@ use uuid::Uuid;
 use windows::core::{GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
+use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
 use windows::Win32::System::Rpc::SEC_WINNT_AUTH_IDENTITY_W;
 
 /// `ERROR_SUCCESS`.
 const SUCCESS: u32 = 0;
+/// `RPC_C_AUTHN_WINNT`: the authentication service `FwpmEngineOpen0` expects (0 = NONE fails
+/// with ERROR_NOT_SUPPORTED).
+const RPC_C_AUTHN_WINNT: u32 = 10;
+/// `FWP_E_PROVIDER_NOT_FOUND`, `FWP_E_SUBLAYER_NOT_FOUND`, `FWP_E_FILTER_NOT_FOUND`: already gone.
+const FWP_E_PROVIDER_NOT_FOUND: u32 = 0x8032_0005;
+const FWP_E_SUBLAYER_NOT_FOUND: u32 = 0x8032_0007;
+const FWP_E_FILTER_NOT_FOUND: u32 = 0x8032_0003;
+/// `FWP_E_ALREADY_EXISTS`: provider/sublayer from an earlier run.
+const FWP_E_ALREADY_EXISTS: u32 = 0x8032_0009;
 /// `ERROR_ALREADY_EXISTS` — provider/sublayer are already installed.
 const ERROR_ALREADY_EXISTS: u32 = 183;
 
@@ -49,6 +59,28 @@ struct CbCtx {
     tx: Sender<WfpEvent>,
     /// filter id → (kind, layer) of every installed Kraxwire filter.
     filters: Mutex<HashMap<u64, (FilterKind, Layer)>>,
+    /// (`C:`, `\Device\HarddiskVolume3`) pairs to turn WFP app ids into DOS paths.
+    drives: Mutex<Vec<(String, String)>>,
+}
+
+/// Current drive-letter → NT device mapping.
+pub fn dos_drives() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for letter in b'A'..=b'Z' {
+        let drive = format!("{}:", letter as char);
+        let name = wide(&drive);
+        let mut buf = vec![0u16; 1024];
+        let n = unsafe { QueryDosDeviceW(PCWSTR(name.as_ptr()), Some(&mut buf)) } as usize;
+        if n == 0 {
+            continue;
+        }
+        // The buffer holds a multi-string; the first entry is the current target.
+        let end = buf[..n].iter().position(|w| *w == 0).unwrap_or(n);
+        if end > 0 {
+            out.push((drive, String::from_utf16_lossy(&buf[..end])));
+        }
+    }
+    out
 }
 
 fn guid(u: Uuid) -> GUID {
@@ -102,21 +134,35 @@ unsafe extern "system" fn on_net_event(
     if ev.r#type != FWPM_NET_EVENT_TYPE_CLASSIFY_DROP {
         return;
     }
-    let drop = unsafe { ev.Anonymous.classifyDrop.as_ref() };
-    let Some(drop) = drop else { return };
+    let classify = unsafe { ev.Anonymous.classifyDrop.as_ref() };
+    let Some(drop_info) = classify else { return };
     let kind = {
         let map = match ctx.filters.lock() {
             Ok(m) => m,
             Err(p) => p.into_inner(),
         };
-        map.get(&drop.filterId).copied()
+        map.get(&drop_info.filterId).copied()
     };
     // Only the Ask catch-all needs a prompt; blocks installed from rules are silent.
     let Some((FilterKind::AskCatchAll, layer)) = kind else {
         return;
     };
-    let Some(app) = blob_path(&ev.header.appId) else {
+    let Some(raw) = blob_path(&ev.header.appId) else {
         return;
+    };
+    let app = {
+        let drives = ctx.drives.lock().unwrap_or_else(|e| e.into_inner());
+        let mapped = kraxwire_core::model::nt_to_dos(&raw, &drives);
+        if mapped == raw {
+            drop(drives);
+            // A drive that appeared after start (USB stick, mapped volume): refresh once.
+            let fresh = dos_drives();
+            let mapped = kraxwire_core::model::nt_to_dos(&raw, &fresh);
+            *ctx.drives.lock().unwrap_or_else(|e| e.into_inner()) = fresh;
+            mapped
+        } else {
+            mapped
+        }
     };
     let remote = remote_endpoint(&ev.header);
     let _ = ctx.tx.send(WfpEvent::AskDrop {
@@ -128,11 +174,12 @@ unsafe extern "system" fn on_net_event(
 
 /// `ip:port` of the remote side of a net event.
 fn remote_endpoint(h: &FWPM_NET_EVENT_HEADER3) -> String {
-    // WFP stores ports in network byte order.
-    let port = u16::from_be(h.remotePort);
+    // Net event headers carry the port and the IPv4 address in host byte order (unlike the
+    // MIB tables); verified on the VM against a known HTTPS connection.
+    let port = h.remotePort;
     if h.ipVersion == FWP_IP_VERSION_V4 {
         let raw = unsafe { h.Anonymous2.remoteAddrV4 };
-        let ip = Ipv4Addr::from(raw.to_ne_bytes());
+        let ip = Ipv4Addr::from(raw);
         format!("{ip}:{port}")
     } else if h.ipVersion == FWP_IP_VERSION_V6 {
         let raw = unsafe { h.Anonymous2.remoteAddrV6 };
@@ -167,7 +214,7 @@ fn open_engine() -> Result<HANDLE, String> {
     let rc = unsafe {
         FwpmEngineOpen0(
             PCWSTR::null(),
-            0, // RPC_C_AUTHN_WINNT
+            RPC_C_AUTHN_WINNT,
             None::<*const SEC_WINNT_AUTH_IDENTITY_W>,
             Some(&session),
             &mut engine,
@@ -211,6 +258,7 @@ impl Wfp {
         let ctx = Arc::new(CbCtx {
             tx,
             filters: Mutex::new(HashMap::new()),
+            drives: Mutex::new(dos_drives()),
         });
         let mut sub = HANDLE::default();
         let subscription = FWPM_NET_EVENT_SUBSCRIPTION0 {
@@ -264,7 +312,12 @@ impl Wfp {
         for spec in desired {
             // "System" is a display key, not a file; kernel sockets are not subject to ALE
             // authorization and need no filter.
-            if spec.app.as_deref() == Some(kraxwire_core::model::SYSTEM_APP) {
+            // The same holds for any other pseudo-app ("unknown") that has no file.
+            if spec
+                .app
+                .as_deref()
+                .is_some_and(|a| !kraxwire_core::rules::is_file_key(a))
+            {
                 continue;
             }
             let id = match installed.iter().find(|(_, k)| *k == spec.key) {
@@ -286,11 +339,12 @@ impl Wfp {
         }
 
         let removed = installed.iter().filter(|(_, k)| !want.contains(k)).count();
+        let kept = installed_keys.intersection(&want).count();
+        let skipped = desired.len() - self.filter_ids.len();
         log::info!(
-            "WFP reconciled: {} desired ({} new), {removed} removed, {} active",
-            desired.len(),
-            desired.len() - installed_keys.intersection(&want).count(),
-            self.filter_ids.len()
+            "WFP reconciled: {} active ({kept} kept, {} added, {removed} removed, {skipped} skipped or failed)",
+            self.filter_ids.len(),
+            self.filter_ids.len() - kept,
         );
         match first_err {
             Some(e) => Err(e),
@@ -298,51 +352,14 @@ impl Wfp {
         }
     }
 
+    /// Number of Kraxwire filters installed by the last reconcile.
+    pub fn active(&self) -> usize {
+        self.filter_ids.len()
+    }
+
     /// Filters currently installed under the Kraxwire provider.
     fn installed(&self) -> Result<Vec<(u64, Uuid)>, String> {
-        let mut provider = self.provider;
-        let mut template = FWPM_FILTER_ENUM_TEMPLATE0 {
-            providerKey: &mut provider,
-            enumType: FWP_FILTER_ENUM_FULLY_CONTAINED,
-            actionMask: 0xffff_ffff,
-            ..Default::default()
-        };
-        let mut eh = HANDLE::default();
-        let rc = unsafe { FwpmFilterCreateEnumHandle0(self.engine, Some(&template), &mut eh) };
-        // Keep the compiler from warning about the mutable borrow through a raw pointer.
-        let _ = &mut template;
-        if rc != SUCCESS {
-            return Err(err("FwpmFilterCreateEnumHandle0", rc));
-        }
-        let mut out = Vec::new();
-        loop {
-            let mut entries: *mut *mut FWPM_FILTER0 = std::ptr::null_mut();
-            let mut n = 0u32;
-            let rc = unsafe { FwpmFilterEnum0(self.engine, eh, 128, &mut entries, &mut n) };
-            if rc != SUCCESS {
-                unsafe {
-                    let _ = FwpmFilterDestroyEnumHandle0(self.engine, eh);
-                }
-                return Err(err("FwpmFilterEnum0", rc));
-            }
-            if n == 0 {
-                break;
-            }
-            for i in 0..n as usize {
-                let f = unsafe { *entries.add(i) };
-                if f.is_null() {
-                    continue;
-                }
-                let f = unsafe { &*f };
-                out.push((f.filterId, uuid(&f.filterKey)));
-            }
-            let mut p = entries as *mut core::ffi::c_void;
-            unsafe { FwpmFreeMemory0(&mut p) };
-        }
-        unsafe {
-            let _ = FwpmFilterDestroyEnumHandle0(self.engine, eh);
-        }
-        Ok(out)
+        enum_provider_filters(self.engine)
     }
 
     fn add_filter(&self, spec: &FilterSpec) -> Result<u64, String> {
@@ -421,61 +438,86 @@ impl Wfp {
         Ok(id)
     }
 
-    /// Delete every filter, the sublayer and the provider. Used by uninstall.
+    /// Delete every filter, the sublayer and the provider. Used by uninstall and by the
+    /// `wfp-cleanup` emergency revert.
     pub fn cleanup_all() -> Result<(), String> {
         let engine = open_engine()?;
-        let mut provider = guid(PROVIDER_KEY);
-
-        // Filters first: a sublayer cannot be deleted while filters reference it.
-        let mut template = FWPM_FILTER_ENUM_TEMPLATE0 {
-            providerKey: &mut provider,
-            enumType: FWP_FILTER_ENUM_FULLY_CONTAINED,
-            actionMask: 0xffff_ffff,
-            ..Default::default()
-        };
-        let mut eh = HANDLE::default();
-        let rc = unsafe { FwpmFilterCreateEnumHandle0(engine, Some(&template), &mut eh) };
-        let _ = &mut template;
-        if rc == SUCCESS {
-            loop {
-                let mut entries: *mut *mut FWPM_FILTER0 = std::ptr::null_mut();
-                let mut n = 0u32;
-                let rc = unsafe { FwpmFilterEnum0(engine, eh, 128, &mut entries, &mut n) };
-                if rc != SUCCESS || n == 0 {
-                    break;
-                }
-                for i in 0..n as usize {
-                    let f = unsafe { *entries.add(i) };
-                    if !f.is_null() {
-                        let id = unsafe { (*f).filterId };
-                        unsafe { FwpmFilterDeleteById0(engine, id) };
-                    }
-                }
-                let mut p = entries as *mut core::ffi::c_void;
-                unsafe { FwpmFreeMemory0(&mut p) };
-            }
-            unsafe {
-                let _ = FwpmFilterDestroyEnumHandle0(engine, eh);
-            }
-        }
-
-        let mut sub = guid(SUBLAYER_KEY);
-        let mut prov = guid(PROVIDER_KEY);
-        let rc_sub = unsafe { FwpmSubLayerDeleteByKey0(engine, &sub) };
-        let rc_prov = unsafe { FwpmProviderDeleteByKey0(engine, &prov) };
-        // ERROR_NOT_FOUND (1168) is fine: already clean.
-        if rc_sub != SUCCESS && rc_sub != 1168 {
-            log::warn!("deleting Kraxwire sublayer failed: {rc_sub}");
-        }
-        if rc_prov != SUCCESS && rc_prov != 1168 {
-            log::warn!("deleting Kraxwire provider failed: {rc_prov}");
-        }
+        let result = cleanup_with(engine);
         unsafe {
             let _ = FwpmEngineClose0(engine);
         }
-        let _ = (&mut sub, &mut prov);
-        Ok(())
+        result
     }
+}
+
+fn cleanup_with(engine: HANDLE) -> Result<(), String> {
+    // Filters first: a sublayer cannot be deleted while filters reference it.
+    let mut failures = Vec::new();
+    for (id, key) in enum_provider_filters(engine)? {
+        let rc = unsafe { FwpmFilterDeleteById0(engine, id) };
+        if rc != SUCCESS && rc != FWP_E_FILTER_NOT_FOUND {
+            failures.push(format!("filter {key}: {rc:#x}"));
+        }
+    }
+    let sub = guid(SUBLAYER_KEY);
+    let rc = unsafe { FwpmSubLayerDeleteByKey0(engine, &sub) };
+    if rc != SUCCESS && rc != FWP_E_SUBLAYER_NOT_FOUND {
+        failures.push(format!("sublayer: {rc:#x}"));
+    }
+    let prov = guid(PROVIDER_KEY);
+    let rc = unsafe { FwpmProviderDeleteByKey0(engine, &prov) };
+    if rc != SUCCESS && rc != FWP_E_PROVIDER_NOT_FOUND {
+        failures.push(format!("provider: {rc:#x}"));
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("WFP cleanup incomplete: {}", failures.join(", ")))
+    }
+}
+
+/// (filter id, filter key) of every filter owned by the Kraxwire provider.
+///
+/// The enum template cannot filter by provider alone (it insists on a layer key and fails
+/// with FWP_E_LAYER_NOT_FOUND for a nil one), so this walks every filter and keeps ours.
+fn enum_provider_filters(engine: HANDLE) -> Result<Vec<(u64, Uuid)>, String> {
+    let provider = guid(PROVIDER_KEY);
+    let mut eh = HANDLE::default();
+    let rc = unsafe { FwpmFilterCreateEnumHandle0(engine, None, &mut eh) };
+    if rc != SUCCESS {
+        return Err(err("FwpmFilterCreateEnumHandle0", rc));
+    }
+    let mut out = Vec::new();
+    let mut result = Ok(());
+    loop {
+        let mut entries: *mut *mut FWPM_FILTER0 = std::ptr::null_mut();
+        let mut n = 0u32;
+        let rc = unsafe { FwpmFilterEnum0(engine, eh, 128, &mut entries, &mut n) };
+        if rc != SUCCESS {
+            result = Err(err("FwpmFilterEnum0", rc));
+            break;
+        }
+        for i in 0..n as usize {
+            let f = unsafe { *entries.add(i) };
+            if let Some(f) = unsafe { f.as_ref() } {
+                let ours = unsafe { f.providerKey.as_ref() }.is_some_and(|k| *k == provider);
+                if ours {
+                    out.push((f.filterId, uuid(&f.filterKey)));
+                }
+            }
+        }
+        if !entries.is_null() {
+            let mut p = entries as *mut core::ffi::c_void;
+            unsafe { FwpmFreeMemory0(&mut p) };
+        }
+        if n == 0 {
+            break;
+        }
+    }
+    unsafe {
+        let _ = FwpmFilterDestroyEnumHandle0(engine, eh);
+    }
+    result.map(|()| out)
 }
 
 unsafe impl Send for Wfp {}
@@ -509,7 +551,7 @@ fn ensure_provider(engine: HANDLE, key: GUID) -> Result<(), String> {
         ..Default::default()
     };
     let rc = unsafe { FwpmProviderAdd0(engine, &provider, None) };
-    if rc == SUCCESS || rc == ERROR_ALREADY_EXISTS {
+    if rc == SUCCESS || rc == FWP_E_ALREADY_EXISTS || rc == ERROR_ALREADY_EXISTS {
         Ok(())
     } else {
         Err(err("FwpmProviderAdd0", rc))
@@ -534,7 +576,7 @@ fn ensure_sublayer(engine: HANDLE, provider: GUID) -> Result<(), String> {
     };
     let rc = unsafe { FwpmSubLayerAdd0(engine, &sublayer, None) };
     let _ = &mut key;
-    if rc == SUCCESS || rc == ERROR_ALREADY_EXISTS {
+    if rc == SUCCESS || rc == FWP_E_ALREADY_EXISTS || rc == ERROR_ALREADY_EXISTS {
         Ok(())
     } else {
         Err(err("FwpmSubLayerAdd0", rc))

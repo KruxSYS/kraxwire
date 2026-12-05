@@ -47,6 +47,26 @@ pub fn app_key(path: &str) -> String {
     p.replace('/', "\\").to_lowercase()
 }
 
+/// Translate an NT device path (`\device\harddiskvolume3\x\a.exe`, as WFP app ids carry it)
+/// into a DOS path using `(drive, device)` pairs such as `("C:", "\Device\HarddiskVolume3")`.
+/// Paths that match no drive are returned unchanged. Matching is case-insensitive and needs a
+/// path separator after the device name (so `harddiskvolume1` does not match `...volume10`).
+pub fn nt_to_dos(path: &str, drives: &[(String, String)]) -> String {
+    let lower = path.to_lowercase();
+    for (drive, device) in drives {
+        let dev = device.trim_end_matches('\\').to_lowercase();
+        if dev.is_empty() {
+            continue;
+        }
+        if let Some(rest) = lower.strip_prefix(&dev) {
+            if rest.starts_with('\\') {
+                return format!("{}{}", drive.trim_end_matches('\\'), &path[dev.len()..]);
+            }
+        }
+    }
+    path.to_string()
+}
+
 /// File name part of an app key (`c:\x\curl.exe` → `curl.exe`).
 pub fn app_file_name(key: &str) -> &str {
     key.rsplit(['\\', '/']).next().unwrap_or(key)
@@ -158,6 +178,28 @@ pub struct Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nt_paths_map_to_drive_letters() {
+        let drives = vec![
+            ("C:".to_string(), r"\Device\HarddiskVolume3".to_string()),
+            ("D:".to_string(), r"\Device\HarddiskVolume1".to_string()),
+        ];
+        assert_eq!(
+            nt_to_dos(r"\device\harddiskvolume3\pipeline\curl_new.exe", &drives),
+            r"C:\pipeline\curl_new.exe"
+        );
+        assert_eq!(
+            app_key(&nt_to_dos(r"\device\harddiskvolume1\a.exe", &drives)),
+            r"d:\a.exe"
+        );
+        // volume1 must not swallow volume10
+        assert_eq!(
+            nt_to_dos(r"\device\harddiskvolume10\a.exe", &drives),
+            r"\device\harddiskvolume10\a.exe"
+        );
+        assert_eq!(nt_to_dos("System", &drives), "System");
+    }
+
     #[test]
     fn app_keys_are_canonical() {
         assert_eq!(

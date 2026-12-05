@@ -88,6 +88,14 @@ impl Rule {
     }
 }
 
+/// Whether an app key names an executable file (`c:\\x\\a.exe`, `\\\\server\\x.exe`) rather
+/// than a pseudo-app such as `system` or `unknown`.
+pub fn is_file_key(key: &str) -> bool {
+    let b = key.as_bytes();
+    (b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\')
+        || key.starts_with(r"\\")
+}
+
 /// Persisted firewall switch, mode and essentials list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FirewallState {
@@ -263,7 +271,13 @@ pub struct RulesEngine {
     rules: BTreeMap<String, Rule>,
     /// Kraxwire's own executables (never blocked, always permitted).
     self_paths: Vec<String>,
+    /// Apps with a temporary answer that were seen running since the answer.
+    temp_seen: BTreeSet<String>,
 }
+
+/// A temporary Ask answer whose app is not running ends after this long even if the app was
+/// never seen running (it had already exited when the user answered and was not restarted).
+pub const TEMP_EXIT_GRACE: i64 = 60;
 
 impl RulesEngine {
     pub fn new(
@@ -279,6 +293,7 @@ impl RulesEngine {
             state,
             rules,
             self_paths,
+            temp_seen: BTreeSet::new(),
         };
         e.state.essentials = e.state.essentials.iter().map(|p| app_key(p)).collect();
         e
@@ -325,7 +340,10 @@ impl RulesEngine {
         if mode == FirewallMode::AskToConnect && self.state.mode != FirewallMode::AskToConnect {
             let now = self.clock.now();
             for app in known_apps.iter().map(|a| app_key(a)) {
-                if self.rules.contains_key(&app)
+                // Only real executables get a rule: "unknown" and "system" are display keys
+                // without a file, and WFP cannot build an app id for them.
+                if !is_file_key(&app)
+                    || self.rules.contains_key(&app)
                     || self.state.essentials.contains(&app)
                     || self.self_paths.contains(&app)
                 {
@@ -440,6 +458,41 @@ impl RulesEngine {
         } else {
             None
         }
+    }
+
+    /// App keys with a temporary answer (the service checks whether they are running).
+    pub fn temporary_apps(&self) -> Vec<String> {
+        self.rules
+            .values()
+            .filter(|r| r.temporary)
+            .map(|r| r.app.clone())
+            .collect()
+    }
+
+    /// End temporary answers whose app has exited. An app counts as exited when it is not
+    /// running now and either was seen running after the answer, or the answer is older than
+    /// [`TEMP_EXIT_GRACE`] (the app had already quit when the user answered — typical for a
+    /// command-line tool — and gets that long to retry).
+    pub fn sweep_temporary(&mut self, running: &dyn Fn(&str) -> bool) -> Vec<Rule> {
+        let now = self.clock.now();
+        let mut ended = Vec::new();
+        for app in self.temporary_apps() {
+            if running(&app) {
+                self.temp_seen.insert(app);
+                continue;
+            }
+            let created = self.rules.get(&app).map(|r| r.created).unwrap_or(now);
+            if self.temp_seen.contains(&app) || now - created >= TEMP_EXIT_GRACE {
+                self.temp_seen.remove(&app);
+                if let Some(r) = self.rules.remove(&app) {
+                    ended.push(r);
+                }
+            }
+        }
+        // Forget apps whose temporary rule went away by other means.
+        let live: BTreeSet<String> = self.temporary_apps().into_iter().collect();
+        self.temp_seen.retain(|a| live.contains(a));
+        ended
     }
 
     /// The complete filter set for the current state (sorted by key).
@@ -653,6 +706,54 @@ mod tests {
     }
 
     #[test]
+    fn m4_temporary_answer_ends_when_the_app_exits() {
+        let (mut e, c) = engine();
+        e.set_temporary(CURL, Direction::Out, RuleAction::Allow, 3600)
+            .unwrap();
+        e.set_temporary(EDGE, Direction::Out, RuleAction::Allow, 3600)
+            .unwrap();
+        e.set_rule(SVC, RuleAction::Allow, RuleAction::Allow, Origin::User)
+            .unwrap();
+        let curl = app_key(CURL);
+        // curl already exited when answered: kept for the grace period so it can retry.
+        assert!(e.sweep_temporary(&|a| a == EDGE).is_empty());
+        c.advance(TEMP_EXIT_GRACE - 1);
+        assert!(e.sweep_temporary(&|a| a == EDGE).is_empty());
+        // curl retries (seen running), then exits: ends at once.
+        assert!(e.sweep_temporary(&|a| a == curl || a == EDGE).is_empty());
+        let ended = e.sweep_temporary(&|a| a == EDGE);
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].app, curl);
+        // edge keeps running past the grace period: its answer stays.
+        c.advance(10 * TEMP_EXIT_GRACE);
+        assert!(e.sweep_temporary(&|a| a == EDGE).is_empty());
+        assert!(e.rule(EDGE).is_some());
+        // permanent rules are never swept
+        assert!(e.sweep_temporary(&|_| false).iter().all(|r| r.temporary));
+        assert!(e.rule(SVC).is_some());
+        assert!(e.rule(EDGE).is_none(), "edge exited after being seen");
+    }
+
+    #[test]
+    fn m4_unseen_temporary_answer_ends_after_grace() {
+        let (mut e, c) = engine();
+        e.set_temporary(CURL, Direction::Out, RuleAction::Block, 3600)
+            .unwrap();
+        c.advance(TEMP_EXIT_GRACE);
+        assert_eq!(e.sweep_temporary(&|_| false).len(), 1);
+        assert!(e.rule(CURL).is_none());
+    }
+
+    #[test]
+    fn file_keys_are_paths_only() {
+        assert!(is_file_key(r"c:\windows\system32\curl.exe"));
+        assert!(is_file_key(r"\\server\share\a.exe"));
+        assert!(!is_file_key("system"));
+        assert!(!is_file_key("unknown"));
+        assert!(!is_file_key("c:"));
+    }
+
+    #[test]
     fn m5a_entering_ask_creates_auto_known_only_for_seen_apps_without_rule() {
         let (mut e, _) = engine();
         e.set_rule(CURL, RuleAction::Default, RuleAction::Block, Origin::User)
@@ -661,13 +762,14 @@ mod tests {
             CURL.to_string(),
             EDGE.to_string(),
             "System".to_string(),
+            "unknown".to_string(),
             SVC.to_string(),
         ];
         let ch = e.set_mode(FirewallMode::AskToConnect, &known);
         assert_eq!(
             ch.created.len(),
             1,
-            "only edge: curl has a rule, System is essential, service is self"
+            "only edge: curl has a rule, System is essential, unknown is no file, service is self"
         );
         let r = &ch.created[0];
         assert_eq!(

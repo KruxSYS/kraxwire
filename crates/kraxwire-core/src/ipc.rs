@@ -206,6 +206,9 @@ pub struct Status {
     pub firewall_enabled: bool,
     pub mode: FirewallMode,
     pub capture: String,
+    /// Firewall backend state ("wfp (N filters)" or why it is unavailable).
+    #[serde(default)]
+    pub firewall: String,
 }
 
 /// Service → client response payload.
@@ -606,6 +609,7 @@ mod tests {
                     firewall_enabled: false,
                     mode: FirewallMode::ClickToBlock,
                     capture: "test".into(),
+                    firewall: String::new(),
                 })),
                 _ => Ok(Response::Ok),
             }
@@ -779,6 +783,7 @@ mod tests {
                 firewall_enabled: true,
                 mode: FirewallMode::AskToConnect,
                 capture: "etw".into(),
+                firewall: String::new(),
             }),
             Response::Ok,
             Response::Graph {
