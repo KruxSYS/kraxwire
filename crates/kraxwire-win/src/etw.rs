@@ -36,7 +36,11 @@ pub const SESSION_NAME: &str = "KraxwireCapture";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaptureMsg {
     Net(NetEvent),
-    ProcessStart(u32),
+    /// A process started; `image` is its executable as a DOS path when the event carried it.
+    ProcessStart {
+        pid: u32,
+        image: Option<String>,
+    },
     ProcessStop(u32),
     Dns(DnsAnswer),
 }
@@ -63,16 +67,12 @@ fn provider_network(tx: Sender<CaptureMsg>) -> Provider {
                 if size == 0 {
                     return;
                 }
-                let (remote, port) = match direction {
-                    kraxwire_core::model::Direction::Out => (
-                        parser.try_parse::<IpAddr>("daddr").ok(),
-                        parser.try_parse::<u16>("dport").unwrap_or(0),
-                    ),
-                    kraxwire_core::model::Direction::In => (
-                        parser.try_parse::<IpAddr>("saddr").ok(),
-                        parser.try_parse::<u16>("sport").unwrap_or(0),
-                    ),
-                };
+                // The payload describes the connection from the local side in both
+                // directions: `daddr`/`dport` is always the remote end, `saddr`/`sport` the
+                // local one (verified on the VM: receive bytes keyed by `saddr` all landed on
+                // the machine's own address).
+                let remote = parser.try_parse::<IpAddr>("daddr").ok();
+                let port = parser.try_parse::<u16>("dport").unwrap_or(0);
                 // Kernel-Network events are emitted by the network stack, so the header PID is
                 // typically System; the payload carries the socket owner in "PID".
                 let parsed = parser
@@ -94,6 +94,7 @@ fn provider_network(tx: Sender<CaptureMsg>) -> Provider {
 }
 
 fn provider_process(tx: Sender<CaptureMsg>) -> Provider {
+    let drives = crate::procinfo::dos_drives();
     Provider::by_guid(KERNEL_PROCESS)
         .add_callback(
             move |record: &EventRecord, schema_locator: &SchemaLocator| {
@@ -101,17 +102,24 @@ fn provider_process(tx: Sender<CaptureMsg>) -> Provider {
                 if id != 1 && id != 2 {
                     return;
                 }
-                let pid = match schema_locator.event_schema(record) {
+                let (pid, image) = match schema_locator.event_schema(record) {
                     Ok(schema) => {
                         let parser = Parser::create(record, &schema);
-                        parser
+                        let pid = parser
                             .try_parse::<u32>("ProcessID")
-                            .unwrap_or_else(|_| record.process_id())
+                            .unwrap_or_else(|_| record.process_id());
+                        // ImageName is an NT path (\Device\HarddiskVolume3\...).
+                        let image = (id == 1)
+                            .then(|| parser.try_parse::<String>("ImageName").ok())
+                            .flatten()
+                            .filter(|s| !s.is_empty())
+                            .map(|nt| kraxwire_core::model::nt_to_dos(&nt, &drives));
+                        (pid, image)
                     }
-                    Err(_) => record.process_id(),
+                    Err(_) => (record.process_id(), None),
                 };
                 let _ = tx.send(if id == 1 {
-                    CaptureMsg::ProcessStart(pid)
+                    CaptureMsg::ProcessStart { pid, image }
                 } else {
                     CaptureMsg::ProcessStop(pid)
                 });

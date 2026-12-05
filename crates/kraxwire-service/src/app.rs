@@ -8,7 +8,7 @@
 //!   snapshots the connection tables,
 //! - a metadata worker that signs/hashes new executables without stalling capture.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io;
 use std::path::PathBuf;
@@ -18,17 +18,21 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use kraxwire_core::aggregate::{graph_points, Tier};
+use kraxwire_core::aggregate::{graph_points, DirFilter, Tier, UsageGroup, UsageQuery};
+use kraxwire_core::alerts::{app_changes, needs_rehash, Alert, AlertEngine};
 use kraxwire_core::ask::AskQueue;
 use kraxwire_core::capture::{Capture, ProcCache};
 use kraxwire_core::clock::{SharedClock, SystemClock};
+use kraxwire_core::dataplan::period_bounds;
 use kraxwire_core::db::Db;
 use kraxwire_core::ipc::{
     read_frame, write_frame, ClientMsg, Connection, ErrorCode, Event, FirewallMode, Handler,
     IpcError, PipeKind, Request, Response, ServerMsg, ServerSession, Settings, Status, Topic,
     MAX_FRAME, PROTO_VERSION,
 };
-use kraxwire_core::model::{app_file_name, AppInfo, Direction};
+use kraxwire_core::model::{app_file_name, AppInfo, Direction, ResolvedProc};
+use kraxwire_core::monitors::{self, Snapshot};
+use kraxwire_core::netclass::NetFilter;
 use kraxwire_core::rules::{Origin, Rule, RuleAction, RulesEngine};
 use kraxwire_win::etw::{CaptureMsg, CaptureSession};
 use kraxwire_win::netinfo;
@@ -42,6 +46,12 @@ const ADAPTER_EVERY_S: i64 = 30;
 const CONNECTIONS_EVERY_S: i64 = 30;
 const ROLLUP_EVERY_S: i64 = 60;
 const PRUNE_EVERY_S: i64 = 3600;
+/// A known app's file is re-checked (stat; re-hash only if size/mtime changed) this often.
+const RECHECK_EVERY_S: i64 = 60;
+const DATA_PLAN_EVERY_S: i64 = 10;
+const MONITOR_EVERY: Duration = Duration::from_secs(5);
+/// DB state key of the fired data-plan levels.
+const PLAN_STATE: &str = "dataplan_fired";
 
 /// `%ProgramData%\Kraxwire`
 pub fn data_dir() -> PathBuf {
@@ -96,9 +106,12 @@ struct Inner {
     /// PID→app cache for the connection-table snapshot (separate from the capture “seen” cache).
     proc_cache: ProcCache,
     connections: Vec<Connection>,
-    /// App keys already handed to the metadata worker.
-    meta_seen: HashSet<String>,
-    meta_tx: Sender<String>,
+    /// App key → last time it was handed to the metadata worker.
+    meta_seen: HashMap<String, i64>,
+    /// (app key, first remote IP of this flush) to the metadata worker.
+    meta_tx: Sender<(String, String)>,
+    alerts: AlertEngine,
+    last_plan_ts: i64,
     last_sample_ts: i64,
     last_adapter_ts: i64,
     last_adapter: Option<(u64, u64)>,
@@ -185,7 +198,15 @@ impl App {
         let rules = db.load_rules().unwrap_or_default();
         let rules = RulesEngine::new(clock.clone(), fw_state, rules, self_paths());
         let ask = AskQueue::new(clock.clone());
-        let (meta_tx, meta_rx) = unbounded::<String>();
+        let (meta_tx, meta_rx) = unbounded::<(String, String)>();
+        let mut alerts = AlertEngine::new(
+            clock.clone(),
+            settings.alerts.clone(),
+            settings.connectivity_debounce_s,
+        );
+        if let Ok(Some(marks)) = db.get_state::<Vec<(i64, u32)>>(PLAN_STATE) {
+            alerts.restore_plan_fired(&marks);
+        }
         let shared = Arc::new(Shared {
             started: Instant::now(),
             stop: AtomicBool::new(false),
@@ -196,8 +217,10 @@ impl App {
                 capture: Capture::new(clock, RING_SECONDS),
                 proc_cache: ProcCache::default(),
                 connections: Vec::new(),
-                meta_seen: HashSet::new(),
+                meta_seen: HashMap::new(),
                 meta_tx,
+                alerts,
+                last_plan_ts: 0,
                 last_sample_ts: i64::MIN,
                 last_adapter_ts: 0,
                 last_adapter: None,
@@ -287,6 +310,18 @@ impl App {
             let sh = shared.clone();
             move || metadata_loop(sh, meta_rx)
         })?);
+        workers.push(std::thread::Builder::new().name("monitors".into()).spawn({
+            let sh = shared.clone();
+            move || monitor_loop(sh)
+        })?);
+        workers.push(
+            std::thread::Builder::new()
+                .name("connectivity".into())
+                .spawn({
+                    let sh = shared.clone();
+                    move || connectivity_loop(sh)
+                })?,
+        );
         workers.push(
             std::thread::Builder::new()
                 .name("firewall-events".into())
@@ -586,6 +621,109 @@ fn firewall_changed(shared: &Shared, created: Vec<Rule>) -> Response {
     Response::Changed { created }
 }
 
+/// Usage in the current data-plan period and the resulting A3 alerts (marks persisted).
+fn check_data_plan(inner: &mut Inner, now: i64) -> Vec<Alert> {
+    let plan = inner.settings.data_plan.clone();
+    let tz = kraxwire_win::monitors::local_utc_offset_s();
+    let (from, to) = period_bounds(&plan, now, tz);
+    let q = UsageQuery {
+        from,
+        to,
+        group: UsageGroup::App,
+        direction: DirFilter::Both,
+        net: if plan.exclude_lan {
+            NetFilter::Wan
+        } else {
+            NetFilter::Both
+        },
+        app: None,
+    };
+    let used = match inner.db.usage(&q) {
+        Ok(u) => match plan.direction {
+            DirFilter::In => u.total_in,
+            DirFilter::Out => u.total_out,
+            DirFilter::Both => u.total_in + u.total_out,
+        },
+        Err(e) => {
+            log::warn!("data plan usage query failed: {e}");
+            return Vec::new();
+        }
+    };
+    let alerts = inner.alerts.data_plan(&plan, used, tz);
+    if !alerts.is_empty() {
+        let marks = inner.alerts.plan_fired();
+        if let Err(e) = inner.db.set_state(PLAN_STATE, &marks) {
+            log::warn!("saving data plan marks failed: {e}");
+        }
+    }
+    alerts
+}
+
+/// A6–A12: poll the system monitors and raise alerts for changes.
+fn monitor_loop(shared: Arc<Shared>) {
+    let mut baseline = Snapshot::default();
+    while !shared.stopping() {
+        // Readings happen without the state lock (registry, IP Helper, WTS calls).
+        let snap = kraxwire_win::monitors::snapshot();
+        let alerts = {
+            let inner = shared.inner();
+            monitors::diff(&inner.alerts, &baseline, &snap)
+        };
+        baseline = monitors::merge(&baseline, snap);
+        raise(&shared, alerts);
+        let until = Instant::now() + MONITOR_EVERY;
+        while Instant::now() < until && !shared.stopping() {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+/// A4: Internet access via INetworkListManager, woken by IP interface changes and checked at
+/// least every second so the debounce can complete.
+fn connectivity_loop(shared: Arc<Shared>) {
+    let conn = match kraxwire_win::monitors::Connectivity::new() {
+        Ok(c) => c,
+        Err(e) => {
+            log::error!("connectivity monitor unavailable: {e}");
+            return;
+        }
+    };
+    let (tx, rx) = crossbeam_channel::bounded::<()>(1);
+    let _notifier = match kraxwire_win::monitors::IfChangeNotifier::new(tx) {
+        Ok(n) => Some(n),
+        Err(e) => {
+            log::warn!("{e}; connectivity falls back to polling");
+            None
+        }
+    };
+    let mut last: Option<bool> = None;
+    while !shared.stopping() {
+        let woke = rx.recv_timeout(Duration::from_secs(1)).is_ok();
+        let Some(connected) = conn.internet() else {
+            continue;
+        };
+        if last != Some(connected) {
+            log::info!(
+                "connectivity: internet {} ({})",
+                if connected {
+                    "available"
+                } else {
+                    "unavailable"
+                },
+                if woke { "interface change" } else { "poll" }
+            );
+            last = Some(connected);
+        }
+        let alerts: Vec<Alert> = shared
+            .inner()
+            .alerts
+            .observe_connectivity(connected)
+            .into_iter()
+            .collect();
+        raise(&shared, alerts);
+    }
+}
+
 /// End temporary Ask answers whose app has exited; returns whether rules changed.
 fn sweep_temporary(inner: &mut Inner) -> bool {
     let temps = inner.rules.temporary_apps();
@@ -618,8 +756,18 @@ fn capture_loop(shared: Arc<Shared>, rx: Receiver<CaptureMsg>) {
         let mut inner = shared.inner();
         match msg {
             CaptureMsg::Net(ev) => inner.capture.on_net_event(&ev, &mut resolver),
-            CaptureMsg::ProcessStart(pid) => {
-                inner.capture.on_process_start(pid);
+            CaptureMsg::ProcessStart { pid, image } => {
+                // Remember the image now: a short-lived process (a one-shot curl) is often
+                // gone before its first network event is processed.
+                let resolved = image.filter(|p| p.contains(':')).map(|p| {
+                    let app = kraxwire_core::model::app_key(&p);
+                    ResolvedProc {
+                        name: app_file_name(&app).to_string(),
+                        app,
+                        start_time: now,
+                    }
+                });
+                inner.capture.on_process_start(pid, resolved);
                 inner.proc_cache.forget(pid);
             }
             CaptureMsg::ProcessStop(pid) => {
@@ -662,14 +810,35 @@ fn tick_loop(shared: Arc<Shared>) {
             // Flush partial minute rows (upsert-add, so flushing often is safe).
             let rows = inner.capture.drain_minutes();
             if !rows.is_empty() {
+                // Per app, the remote that best describes "connected to": the busiest
+                // non-loopback host (curl, for one, also talks to itself over loopback).
+                let mut best: HashMap<&str, (bool, u64, &str)> = HashMap::new();
                 for r in &rows {
-                    let app = &r.key.app;
-                    if app != "unknown"
-                        && app != kraxwire_core::model::SYSTEM_APP
-                        && inner.meta_seen.insert(app.clone())
-                    {
-                        let _ = inner.meta_tx.send(app.clone());
+                    if !kraxwire_core::rules::is_file_key(&r.key.app) {
+                        continue;
                     }
+                    let wan = kraxwire_core::netclass::classify_str(&r.key.host)
+                        != kraxwire_core::netclass::NetClass::Loopback;
+                    let score = (wan, r.bytes_in + r.bytes_out, r.key.host.as_str());
+                    let e = best.entry(r.key.app.as_str()).or_insert(score);
+                    if (score.0, score.1) > (e.0, e.1) {
+                        *e = score;
+                    }
+                }
+                let mut due = Vec::new();
+                for (app, (_, _, host)) in best {
+                    // First sight in this run, then a periodic re-check for A2.
+                    if inner
+                        .meta_seen
+                        .get(app)
+                        .is_none_or(|t| now - t >= RECHECK_EVERY_S)
+                    {
+                        due.push((app.to_string(), host.to_string()));
+                    }
+                }
+                for (app, host) in due {
+                    inner.meta_seen.insert(app.clone(), now);
+                    let _ = inner.meta_tx.send((app, host));
                 }
                 if let Err(e) = inner.db.add_traffic(&rows, now) {
                     log::error!("writing traffic failed: {e}");
@@ -728,6 +897,13 @@ fn tick_loop(shared: Arc<Shared>) {
                 }
             }
 
+            // A3: data plan thresholds.
+            if inner.settings.data_plan.enabled && now - inner.last_plan_ts >= DATA_PLAN_EVERY_S {
+                inner.last_plan_ts = now;
+                let alerts = check_data_plan(&mut inner, now);
+                events.extend(store_alerts(&mut inner, alerts, now));
+            }
+
             // Temporary Ask answers expire after their TTL.
             if now - inner.last_expire_ts >= 5 {
                 inner.last_expire_ts = now;
@@ -744,15 +920,66 @@ fn tick_loop(shared: Arc<Shared>) {
     }
 }
 
-fn metadata_loop(shared: Arc<Shared>, rx: Receiver<String>) {
+/// Store alerts and build their events. Call with the state lock held; broadcast the returned
+/// events after releasing it ([`Shared::broadcast`] takes another lock).
+fn store_alerts(inner: &mut Inner, alerts: Vec<Alert>, now: i64) -> Vec<Event> {
+    let mut events = Vec::new();
+    for mut a in alerts {
+        if let Err(e) = inner.db.insert_alert(&mut a) {
+            log::error!("storing alert {:?} failed: {e}", a.kind);
+            continue;
+        }
+        let notify = inner.settings.notify_alert(&a, now);
+        log::info!(
+            "alert #{} {:?}: {}{}",
+            a.id,
+            a.kind,
+            a.body,
+            if notify { "" } else { " (no notification)" }
+        );
+        events.push(Event::AlertRaised { alert: a, notify });
+    }
+    events
+}
+
+/// Raise alerts from a worker thread (takes the lock itself).
+fn raise(shared: &Shared, alerts: Vec<Alert>) {
+    if alerts.is_empty() {
+        return;
+    }
+    let now = shared.clock.now();
+    let events = store_alerts(&mut shared.inner(), alerts, now);
+    for ev in events {
+        shared.broadcast(ev);
+    }
+}
+
+/// Signs/hashes executables off the capture path, and raises A1 (first network activity) and
+/// A2 (executable changed: hash, signer or version).
+fn metadata_loop(shared: Arc<Shared>, rx: Receiver<(String, String)>) {
     while !shared.stopping() {
-        let path = match rx.recv_timeout(Duration::from_millis(200)) {
+        let (path, remote) = match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(p) => p,
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
         };
         let now = shared.clock.now();
         let p = std::path::Path::new(&path);
+        // Traffic rows create a bare `apps` row (path only); "analysed" means we stored the
+        // file's identity at least once.
+        let stored = shared
+            .inner()
+            .db
+            .get_app(&path)
+            .ok()
+            .flatten()
+            .filter(|a| a.sha256.is_some() || a.size.is_some() || a.mtime.is_some());
+        let (size, mtime) = procinfo::file_stat(p);
+        if let Some(old) = &stored {
+            if !needs_rehash(old, size, mtime) {
+                continue;
+            }
+        }
         let info = procinfo::collect(p, true);
         let app = AppInfo {
             path: path.clone(),
@@ -765,22 +992,36 @@ fn metadata_loop(shared: Arc<Shared>, rx: Receiver<String>) {
             first_seen: now,
             last_seen: now,
         };
-        let stored = {
+        let (stored_ok, alerts) = {
             let mut inner = shared.inner();
-            inner
-                .db
-                .upsert_app(&app)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
+            let alerts = match &stored {
+                None => {
+                    let remote = (!remote.is_empty()).then_some(remote.as_str());
+                    let host = remote.and_then(|ip| inner.db.hostname(ip).ok().flatten());
+                    inner
+                        .alerts
+                        .first_activity(&app, remote, host.as_deref())
+                        .into_iter()
+                        .collect()
+                }
+                Some(old) => inner.alerts.app_changed(old, &app),
+            };
+            let ok = inner.db.upsert_app(&app).map_err(|e| e.to_string());
+            (ok, alerts)
         };
-        match stored {
-            Ok(()) => {
-                log::info!(
-                    "app seen: {} ({} , {})",
-                    app.path,
-                    app.publisher.as_deref().unwrap_or("unsigned"),
-                    app.version.as_deref().unwrap_or("no version")
-                );
+        match stored_ok {
+            Ok(_) => {
+                if let Some(old) = &stored {
+                    log::info!("app changed: {} ({:?})", app.path, app_changes(old, &app));
+                } else {
+                    log::info!(
+                        "app seen: {} ({} , {})",
+                        app.path,
+                        app.publisher.as_deref().unwrap_or("unsigned"),
+                        app.version.as_deref().unwrap_or("no version")
+                    );
+                }
+                raise(&shared, alerts);
                 shared.broadcast(Event::AppSeen { app });
             }
             Err(e) => {
@@ -806,7 +1047,7 @@ fn firewall_event_loop(shared: Arc<Shared>, rx: Receiver<WfpEvent>) {
                 direction,
                 remote,
             } => {
-                let request = {
+                let (request, alert_events) = {
                     let mut inner = shared.inner();
                     if !inner.rules.state().enabled
                         || inner.rules.state().mode != FirewallMode::AskToConnect
@@ -815,7 +1056,16 @@ fn firewall_event_loop(shared: Arc<Shared>, rx: Receiver<WfpEvent>) {
                     }
                     let ip = remote_ip(&remote);
                     let host = inner.db.hostname(ip).ok().flatten();
-                    inner.ask.on_drop(&app, direction, &remote, host.as_deref())
+                    let request = inner.ask.on_drop(&app, direction, &remote, host.as_deref());
+                    // A5: one alert per deduplicated prompt (retries fold into the request).
+                    let alerts: Vec<Alert> = request
+                        .as_ref()
+                        .and_then(|r| inner.alerts.ask_request(r))
+                        .into_iter()
+                        .collect();
+                    let now = shared.clock.now();
+                    let events = store_alerts(&mut inner, alerts, now);
+                    (request, events)
                 };
                 if let Some(request) = request {
                     log::info!(
@@ -825,6 +1075,9 @@ fn firewall_event_loop(shared: Arc<Shared>, rx: Receiver<WfpEvent>) {
                         request.id
                     );
                     shared.broadcast(Event::AskRequested { request });
+                }
+                for ev in alert_events {
+                    shared.broadcast(ev);
                 }
             }
         }
@@ -1122,6 +1375,55 @@ impl Handler for SvcHandler {
                 log::info!("essentials updated ({} entries)", paths.len());
                 drop(inner);
                 Ok(firewall_changed(&self.shared, vec![]))
+            }
+            Request::DeleteAlerts { sel } => {
+                let n = self.shared.inner().db.delete_alerts(&sel).map_err(db_err)?;
+                log::info!("deleted {n} alerts");
+                Ok(Response::Ok)
+            }
+            Request::SetSettings { settings } => {
+                let mut inner = self.shared.inner();
+                let plan_changed = inner.settings.data_plan != settings.data_plan;
+                inner
+                    .alerts
+                    .set_settings(settings.alerts.clone(), settings.connectivity_debounce_s);
+                if plan_changed {
+                    // A new limit/period/direction is evaluated afresh in the current period.
+                    inner.alerts.reset_plan();
+                    inner.last_plan_ts = 0;
+                    let marks = inner.alerts.plan_fired();
+                    inner.db.set_state(PLAN_STATE, &marks).map_err(db_err)?;
+                }
+                inner.settings = settings;
+                let s = inner.settings.clone();
+                inner.db.save_settings(&s).map_err(db_err)?;
+                log::info!(
+                    "settings updated (disabled alert types: {:?}, data plan {})",
+                    s.alerts.disabled,
+                    if s.data_plan.enabled {
+                        format!("{} B per {:?}", s.data_plan.limit_bytes, s.data_plan.period)
+                    } else {
+                        "off".into()
+                    }
+                );
+                Ok(Response::Ok)
+            }
+            Request::SetSnooze { until } => {
+                let mut inner = self.shared.inner();
+                inner.settings.snooze_until = until;
+                let s = inner.settings.clone();
+                inner.db.save_settings(&s).map_err(db_err)?;
+                log::info!("snooze until {until:?}");
+                Ok(Response::Ok)
+            }
+            Request::ClearHistory { before } => {
+                self.shared
+                    .inner()
+                    .db
+                    .clear_history(before)
+                    .map_err(db_err)?;
+                log::info!("history before {before} cleared");
+                Ok(Response::Ok)
             }
             r if r.is_mutating() => Err(IpcError::new(
                 ErrorCode::NotImplemented,

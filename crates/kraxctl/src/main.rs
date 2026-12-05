@@ -18,8 +18,10 @@
 //! 4 service not running.
 
 use kraxwire_core::aggregate::{DirFilter, GraphFilter, GraphScale, UsageGroup, UsageQuery};
+use kraxwire_core::dataplan::PlanPeriod;
 use kraxwire_core::ipc::{
-    AlertQuery, AskDecision, FirewallMode, NetFilter, PipeKind, Request, RuleAction,
+    AlertKind, AlertQuery, AlertSel, AskDecision, FirewallMode, NetFilter, PipeKind, Request,
+    RuleAction, Severity,
 };
 use kraxwire_core::traffic_type::TrafficType;
 
@@ -29,7 +31,12 @@ const USAGE: &str = "usage: kraxctl [--pipe ctl|view] <status|live|usage|apps|gr
   rule <allow|block|default|remove> <path> [in|out|both]
   ask [<id> <allow|block|later> [remember]]
   essentials <path>...   (replaces the list)
-  events [--seconds N]   (Ask/Firewall/Alerts/Apps events as JSON lines)";
+  events [--seconds N]   (Ask/Firewall/Alerts/Apps events as JSON lines)
+  alerts [list] [--unread] [--type T] [--severity important|log] [--limit N] [--offset N]
+  alerts read|unread|delete <id,...|all>
+  settings [show] | settings alert <type> on|off | settings notifications on|off
+  settings plan <1MB|off> [--period day|week|month] [--dir in|out|both] [--lan include|exclude]
+  snooze <30m|1h|1d|off>";
 
 enum Action {
     One(Request),
@@ -42,6 +49,202 @@ enum Action {
     Events {
         seconds: u64,
     },
+    /// Read the settings, change them, write them back (control pipe).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    EditSettings(SettingsEdit),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum SettingsEdit {
+    Alert {
+        kind: AlertKind,
+        on: bool,
+    },
+    PlanOff,
+    Plan {
+        limit: u64,
+        period: PlanPeriod,
+        direction: DirFilter,
+        exclude_lan: bool,
+    },
+    Notifications(bool),
+    Debounce(u32),
+}
+
+/// Alert type by short name, settings label or variant name (case-insensitive).
+fn parse_kind(s: &str) -> Result<AlertKind, String> {
+    let l = s.to_lowercase();
+    let short = match l.as_str() {
+        "new-app" | "first" | "a1" => Some(AlertKind::FirstNetworkActivity),
+        "app-changed" | "exe" | "a2" => Some(AlertKind::AppInfoChanged),
+        "data-plan" | "plan" | "a3" => Some(AlertKind::DataPlan),
+        "internet" | "connectivity" | "a4" => Some(AlertKind::InternetAccess),
+        "ask" | "a5" => Some(AlertKind::AskToConnect),
+        "hosts" | "system-file" | "a6" => Some(AlertKind::SystemFileChanged),
+        "dns" | "a7" => Some(AlertKind::DnsServersChanged),
+        "proxy" | "a8" => Some(AlertKind::ProxyChanged),
+        "arp" | "a9" => Some(AlertKind::ArpChanged),
+        "devices" | "adapters" | "a10" => Some(AlertKind::DeviceListChanged),
+        "rdp" | "a11" => Some(AlertKind::RdpSession),
+        "security" | "firewall" | "a12" => Some(AlertKind::SecuritySettings),
+        "away" | "a19" => Some(AlertKind::AwayReport),
+        _ => None,
+    };
+    short
+        .or_else(|| {
+            AlertKind::ALL.into_iter().find(|k| {
+                format!("{k:?}").to_lowercase() == l || k.label().to_lowercase() == l
+            })
+        })
+        .ok_or_else(|| {
+            format!(
+                "unknown alert type {s}; use new-app, app-changed, data-plan, internet, ask, hosts, dns, proxy, arp, devices, rdp, security, away"
+            )
+        })
+}
+
+/// "1MB", "500KB", "2GB", "1048576" → bytes (binary units).
+fn parse_bytes(s: &str) -> Result<u64, String> {
+    let u = s.to_uppercase();
+    let (num, mul) = [
+        ("TB", 1u64 << 40),
+        ("GB", 1 << 30),
+        ("MB", 1 << 20),
+        ("KB", 1 << 10),
+        ("B", 1),
+    ]
+    .iter()
+    .find_map(|(suf, m)| u.strip_suffix(suf).map(|n| (n.trim().to_string(), *m)))
+    .unwrap_or((u.clone(), 1));
+    let v: f64 = num.parse().map_err(|_| format!("bad size {s:?}"))?;
+    if v < 0.0 {
+        return Err(format!("bad size {s:?}"));
+    }
+    Ok((v * mul as f64).round() as u64)
+}
+
+/// `alerts …`, `settings …`, `snooze …`.
+fn parse_alerts_settings(rest: &[&str], pipe: Option<PipeKind>) -> Result<Cmd, String> {
+    let ids = |args: &[&str]| -> Result<AlertSel, String> {
+        match args {
+            [] => Err("give alert ids or `all`".into()),
+            ["all"] => Ok(AlertSel::All),
+            v => v
+                .iter()
+                .flat_map(|x| x.split(','))
+                .filter(|x| !x.is_empty())
+                .map(|x| x.parse::<i64>().map_err(|_| format!("bad alert id {x}")))
+                .collect::<Result<Vec<_>, _>>()
+                .map(AlertSel::Ids),
+        }
+    };
+    let action = match rest {
+        ["alerts", "read", args @ ..] => Action::One(Request::MarkAlerts {
+            sel: ids(args)?,
+            read: true,
+        }),
+        ["alerts", "unread", args @ ..] => Action::One(Request::MarkAlerts {
+            sel: ids(args)?,
+            read: false,
+        }),
+        ["alerts", "delete", args @ ..] => Action::One(Request::DeleteAlerts { sel: ids(args)? }),
+        ["alerts", args @ ..] => {
+            let args = match args {
+                ["list", a @ ..] => a,
+                a => a,
+            };
+            let mut q = AlertQuery::default();
+            let mut i = 0;
+            while i < args.len() {
+                let val = || {
+                    args.get(i + 1)
+                        .copied()
+                        .ok_or(format!("{} needs a value", args[i]))
+                };
+                match args[i] {
+                    "--unread" => {
+                        q.unread_only = true;
+                        i += 1;
+                        continue;
+                    }
+                    "--limit" => q.limit = val()?.parse().map_err(|_| "--limit needs a number")?,
+                    "--offset" => {
+                        q.offset = val()?.parse().map_err(|_| "--offset needs a number")?
+                    }
+                    "--type" => q.kind = Some(parse_kind(val()?)?),
+                    "--severity" => {
+                        q.severity = Some(match val()? {
+                            "important" => Severity::Important,
+                            "log" | "logs" => Severity::Log,
+                            o => return Err(format!("unknown severity {o}")),
+                        })
+                    }
+                    o => return Err(format!("unknown alerts option {o}")),
+                }
+                i += 2;
+            }
+            Action::One(Request::GetAlerts { query: q })
+        }
+        ["settings"] | ["settings", "show"] => Action::One(Request::GetSettings),
+        ["settings", "alert", kind, onoff] => Action::EditSettings(SettingsEdit::Alert {
+            kind: parse_kind(kind)?,
+            on: match *onoff {
+                "on" => true,
+                "off" => false,
+                o => return Err(format!("alert type needs on|off, not {o}")),
+            },
+        }),
+        ["settings", "notifications", onoff] => {
+            Action::EditSettings(SettingsEdit::Notifications(*onoff == "on"))
+        }
+        ["settings", "debounce", secs] => Action::EditSettings(SettingsEdit::Debounce(
+            secs.parse().map_err(|_| "debounce needs seconds")?,
+        )),
+        ["settings", "plan", "off"] => Action::EditSettings(SettingsEdit::PlanOff),
+        ["settings", "plan", limit, args @ ..] => {
+            let mut period = PlanPeriod::Month;
+            let mut direction = DirFilter::Both;
+            let mut exclude_lan = true;
+            let mut i = 0;
+            while i < args.len() {
+                let v = args.get(i + 1).copied().ok_or("option needs a value")?;
+                match args[i] {
+                    "--period" => {
+                        period = match v {
+                            "day" => PlanPeriod::Day,
+                            "week" => PlanPeriod::Week,
+                            "month" => PlanPeriod::Month,
+                            o => return Err(format!("unknown period {o}")),
+                        }
+                    }
+                    "--dir" => {
+                        direction = match v {
+                            "in" => DirFilter::In,
+                            "out" => DirFilter::Out,
+                            "both" => DirFilter::Both,
+                            o => return Err(format!("unknown direction {o}")),
+                        }
+                    }
+                    "--lan" => exclude_lan = v != "include",
+                    o => return Err(format!("unknown plan option {o}")),
+                }
+                i += 2;
+            }
+            Action::EditSettings(SettingsEdit::Plan {
+                limit: parse_bytes(limit)?,
+                period,
+                direction,
+                exclude_lan,
+            })
+        }
+        ["snooze", "off"] => Action::One(Request::SetSnooze { until: None }),
+        ["snooze", d] => Action::One(Request::SetSnooze {
+            until: Some(now_s() + parse_seconds(d)?),
+        }),
+        _ => return Err(USAGE.to_string()),
+    };
+    Ok(Cmd { pipe, action })
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -117,6 +320,10 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
         }
     }
 
+    if matches!(rest.first(), Some(&"alerts" | &"settings" | &"snooze")) {
+        return parse_alerts_settings(&rest, pipe);
+    }
+
     let mut action = None;
     let mut i = 0;
     // Defaults for `usage`.
@@ -128,8 +335,6 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
     let mut scale = GraphScale::Min5;
     let mut host_filter = None;
     let mut type_filter = None;
-    let mut unread = false;
-    let mut limit = 200u32;
     let mut seconds = 30u64;
     let mut since: Option<i64> = None;
     let mut until: Option<i64> = None;
@@ -163,15 +368,6 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
             "connections" => {
                 action = Some(Action::One(Request::GetConnections {
                     app: app_filter.clone(),
-                }))
-            }
-            "alerts" => {
-                action = Some(Action::One(Request::GetAlerts {
-                    query: AlertQuery {
-                        limit,
-                        unread_only: unread,
-                        ..Default::default()
-                    },
                 }))
             }
             "adapters" => {
@@ -450,15 +646,6 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
                     other => return Err(format!("unknown scale {other}")),
                 };
             }
-            "--unread" => unread = true,
-            "--limit" => {
-                i += 1;
-                limit = rest
-                    .get(i)
-                    .ok_or("--limit needs a value")?
-                    .parse()
-                    .map_err(|_| "--limit needs a number".to_string())?;
-            }
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
         i += 1;
@@ -476,13 +663,6 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
         }),
         Some(Action::One(Request::GetUsage { .. })) => Action::One(Request::GetUsage {
             query: usage_query_at(last, group, dir, net, app_filter.clone(), since, until),
-        }),
-        Some(Action::One(Request::GetAlerts { .. })) => Action::One(Request::GetAlerts {
-            query: AlertQuery {
-                limit,
-                unread_only: unread,
-                ..Default::default()
-            },
         }),
         Some(Action::One(Request::GetConnections { .. })) => Action::One(Request::GetConnections {
             app: app_filter.clone(),
@@ -547,6 +727,7 @@ fn run(cmd: Cmd) -> i32 {
             PipeKind::View
         }),
         Action::Live { .. } | Action::Events { .. } => cmd.pipe.unwrap_or(PipeKind::View),
+        Action::EditSettings(_) => cmd.pipe.unwrap_or(PipeKind::Ctl),
     };
     let mut c = match connect(pipe_kind) {
         Ok(c) => c,
@@ -556,6 +737,22 @@ fn run(cmd: Cmd) -> i32 {
         Action::One(req) => match c.request(req) {
             Ok(Response::Status(s)) => {
                 println!("{}", serde_json::to_string_pretty(&s).unwrap_or_default());
+                0
+            }
+            Ok(Response::Alerts { alerts, unread }) => {
+                println!("{} shown, {unread} unread", alerts.len());
+                for a in &alerts {
+                    println!(
+                        "#{:<5} {}  {}  {:<20} {:<9} {} — {}",
+                        a.id,
+                        a.ts,
+                        if a.read { " " } else { "*" },
+                        format!("{:?}", a.kind),
+                        format!("{:?}", a.severity),
+                        a.title,
+                        a.body
+                    );
+                }
                 0
             }
             Ok(Response::Usage(u)) => {
@@ -622,6 +819,74 @@ fn run(cmd: Cmd) -> i32 {
                 }
             }
             0
+        }
+        Action::EditSettings(edit) => {
+            let mut s = match c.request(Request::GetSettings) {
+                Ok(Response::Settings(s)) => s,
+                Ok(other) => {
+                    eprintln!("unexpected reply {other:?}");
+                    return 1;
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 1;
+                }
+            };
+            match edit {
+                SettingsEdit::Alert { kind, on } => s.alerts.set(kind, on),
+                SettingsEdit::PlanOff => s.data_plan.enabled = false,
+                SettingsEdit::Plan {
+                    limit,
+                    period,
+                    direction,
+                    exclude_lan,
+                } => {
+                    s.data_plan.enabled = true;
+                    s.data_plan.limit_bytes = limit;
+                    s.data_plan.period = period;
+                    s.data_plan.direction = direction;
+                    s.data_plan.exclude_lan = exclude_lan;
+                }
+                SettingsEdit::Notifications(on) => s.notifications = on,
+                SettingsEdit::Debounce(v) => s.connectivity_debounce_s = v,
+            }
+            match c.request(Request::SetSettings {
+                settings: s.clone(),
+            }) {
+                Ok(_) => {
+                    let disabled: Vec<String> =
+                        s.alerts.disabled.iter().map(|k| format!("{k:?}")).collect();
+                    println!(
+                        "settings saved: disabled alert types [{}]; data plan {}; notifications {}",
+                        disabled.join(", "),
+                        if s.data_plan.enabled {
+                            format!(
+                                "{} per {:?} ({:?}{})",
+                                human_bytes(s.data_plan.limit_bytes),
+                                s.data_plan.period,
+                                s.data_plan.direction,
+                                if s.data_plan.exclude_lan {
+                                    ", LAN excluded"
+                                } else {
+                                    ""
+                                }
+                            )
+                        } else {
+                            "off".into()
+                        },
+                        if s.notifications { "on" } else { "off" }
+                    );
+                    0
+                }
+                Err(ClientError::Service(e)) if e.code == ErrorCode::Forbidden => {
+                    eprintln!("refused: {}", e.message);
+                    2
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    1
+                }
+            }
         }
         Action::Events { seconds } => {
             if let Err(e) = c.request(Request::Subscribe {
@@ -740,5 +1005,82 @@ mod tests {
         assert_eq!(parse_seconds("2h").unwrap(), 7200);
         assert_eq!(parse_seconds("1d").unwrap(), 86400);
         assert!(parse_seconds("x").is_err());
+    }
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn alert_commands_parse() {
+        match parse(&args(&[
+            "alerts", "--unread", "--type", "hosts", "--limit", "5",
+        ]))
+        .unwrap()
+        .action
+        {
+            Action::One(Request::GetAlerts { query }) => {
+                assert!(query.unread_only);
+                assert_eq!(query.kind, Some(AlertKind::SystemFileChanged));
+                assert_eq!(query.limit, 5);
+            }
+            _ => panic!("expected GetAlerts"),
+        }
+        match parse(&args(&["alerts", "read", "3,4", "7"]))
+            .unwrap()
+            .action
+        {
+            Action::One(Request::MarkAlerts { sel, read }) => {
+                assert_eq!(sel, AlertSel::Ids(vec![3, 4, 7]));
+                assert!(read);
+            }
+            _ => panic!("expected MarkAlerts"),
+        }
+        assert!(matches!(
+            parse(&args(&["alerts", "delete", "all"])).unwrap().action,
+            Action::One(Request::DeleteAlerts { sel: AlertSel::All })
+        ));
+        assert!(parse(&args(&["alerts", "delete"])).is_err());
+    }
+
+    #[test]
+    fn settings_commands_parse() {
+        assert_eq!(parse_bytes("1MB").unwrap(), 1 << 20);
+        assert_eq!(parse_bytes("1.5 kb").unwrap(), 1536);
+        assert_eq!(parse_bytes("42").unwrap(), 42);
+        assert!(parse_bytes("lots").is_err());
+        assert_eq!(
+            parse_kind("new-app").unwrap(),
+            AlertKind::FirstNetworkActivity
+        );
+        assert_eq!(parse_kind("DataPlan").unwrap(), AlertKind::DataPlan);
+        assert_eq!(
+            parse_kind("System file monitor").unwrap(),
+            AlertKind::SystemFileChanged
+        );
+        assert!(parse_kind("nope").is_err());
+        match parse(&args(&["settings", "plan", "1MB", "--period", "day"]))
+            .unwrap()
+            .action
+        {
+            Action::EditSettings(SettingsEdit::Plan { limit, period, .. }) => {
+                assert_eq!(limit, 1 << 20);
+                assert_eq!(period, PlanPeriod::Day);
+            }
+            _ => panic!("expected plan edit"),
+        }
+        assert!(matches!(
+            parse(&args(&["settings", "alert", "hosts", "off"]))
+                .unwrap()
+                .action,
+            Action::EditSettings(SettingsEdit::Alert {
+                kind: AlertKind::SystemFileChanged,
+                on: false
+            })
+        ));
+        assert!(matches!(
+            parse(&args(&["snooze", "off"])).unwrap().action,
+            Action::One(Request::SetSnooze { until: None })
+        ));
     }
 }

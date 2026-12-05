@@ -661,6 +661,27 @@ impl Db {
 
     // ------------------------------------------------------------------ settings
 
+    /// Small JSON state next to the settings (e.g. data-plan marks), keyed by name.
+    pub fn set_state<T: serde::Serialize>(&mut self, key: &str, v: &T) -> DbResult<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![format!("state:{key}"), serde_json::to_string(v)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_state<T: serde::de::DeserializeOwned>(&self, key: &str) -> DbResult<Option<T>> {
+        let v: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [format!("state:{key}")],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(v.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
     pub fn save_settings(&mut self, s: &Settings) -> DbResult<()> {
         self.conn.execute(
             "INSERT INTO settings (key, value) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -1098,6 +1119,18 @@ mod tests {
         );
         let l = db
             .list_alerts(&AlertQuery {
+                offset: 2,
+                limit: 2,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            l.iter().map(|a| a.title.as_str()).collect::<Vec<_>>(),
+            vec!["t2", "t1"],
+            "second page"
+        );
+        let l = db
+            .list_alerts(&AlertQuery {
                 kind: Some(AlertKind::InternetAccess),
                 ..Default::default()
             })
@@ -1119,6 +1152,21 @@ mod tests {
         assert_eq!(db.delete_alerts(&AlertSel::Ids(vec![2])).unwrap(), 1);
         assert_eq!(db.list_alerts(&AlertQuery::default()).unwrap().len(), 4);
         assert_eq!(db.delete_alerts(&AlertSel::All).unwrap(), 4);
+    }
+
+    #[test]
+    fn state_values_round_trip_beside_settings() {
+        let mut db = Db::open_in_memory().unwrap();
+        assert_eq!(db.get_state::<Vec<(i64, u32)>>("plan").unwrap(), None);
+        db.set_state("plan", &vec![(10i64, 75u32), (10, 100)])
+            .unwrap();
+        db.set_state("plan", &vec![(20i64, 75u32)]).unwrap();
+        assert_eq!(
+            db.get_state::<Vec<(i64, u32)>>("plan").unwrap(),
+            Some(vec![(20, 75)])
+        );
+        db.save_settings(&Settings::default()).unwrap();
+        assert_eq!(db.load_settings().unwrap(), Settings::default());
     }
 
     #[test]

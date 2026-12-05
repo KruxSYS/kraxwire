@@ -100,7 +100,14 @@ impl DnsCache {
 #[derive(Debug, Default)]
 pub struct ProcCache {
     map: HashMap<u32, ResolvedProc>,
+    /// PIDs whose process has stopped, with the stop time. Their mapping is kept for
+    /// [`STOPPED_GRACE`] because ETW can deliver a process's last network events after its
+    /// stop event.
+    stopped: HashMap<u32, i64>,
 }
+
+/// How long a stopped process's PID keeps its app mapping.
+pub const STOPPED_GRACE: i64 = 120;
 
 impl ProcCache {
     /// Look up `pid`, calling the resolver only when the PID is unknown.
@@ -124,9 +131,41 @@ impl ProcCache {
         }
     }
 
-    /// Drop a cached entry (process start/stop event), so a reused PID is re-resolved.
+    /// Drop a cached entry, so the PID is re-resolved on its next use.
     pub fn forget(&mut self, pid: u32) {
         self.map.remove(&pid);
+        self.stopped.remove(&pid);
+    }
+
+    /// A process started: remember its image right away (a short-lived process may be gone
+    /// before its first network event is processed), or forget a reused PID.
+    pub fn started(&mut self, pid: u32, image: Option<ResolvedProc>) {
+        self.stopped.remove(&pid);
+        match image {
+            Some(p) => {
+                self.map.insert(pid, p);
+            }
+            None => {
+                self.map.remove(&pid);
+            }
+        }
+    }
+
+    /// A process stopped: keep its mapping for late events, drop mappings stopped long ago.
+    pub fn stopped(&mut self, pid: u32, now: i64) {
+        self.stopped.insert(pid, now);
+        if self.stopped.len() > 64 {
+            let old: Vec<u32> = self
+                .stopped
+                .iter()
+                .filter(|(_, t)| now - **t > STOPPED_GRACE)
+                .map(|(p, _)| *p)
+                .collect();
+            for p in old {
+                self.stopped.remove(&p);
+                self.map.remove(&p);
+            }
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -172,12 +211,15 @@ impl Capture {
         self.events += 1;
     }
 
-    pub fn on_process_start(&mut self, pid: u32) {
-        self.procs.forget(pid);
+    /// Process start (Kernel-Process): `image` is the resolved executable when the event
+    /// carried one.
+    pub fn on_process_start(&mut self, pid: u32, image: Option<ResolvedProc>) {
+        self.procs.started(pid, image);
     }
 
     pub fn on_process_stop(&mut self, pid: u32) {
-        self.procs.forget(pid);
+        let now = self.clock.now();
+        self.procs.stopped(pid, now);
     }
 
     pub fn on_dns(&mut self, and: &crate::model::DnsAnswer) {
@@ -251,6 +293,81 @@ mod tests {
             remote_port: port,
             size,
         }
+    }
+
+    #[test]
+    fn short_lived_process_is_attributed_from_its_start_event() {
+        let c = FakeClock::at(1_000);
+        let mut cap = Capture::new(c.clone(), 300);
+        // The resolver knows nothing: the process has already exited.
+        let mut gone = FakeResolver(HashMap::new());
+        cap.on_process_start(700, Some(proc_at(r"c:\t\a1test.exe", 1_000)));
+        cap.on_net_event(
+            &ev(
+                1_000,
+                700,
+                Direction::Out,
+                Ipv4Addr::new(1, 1, 1, 1),
+                443,
+                100,
+            ),
+            &mut gone,
+        );
+        // Its stop event arrives before its last receive event.
+        cap.on_process_stop(700);
+        cap.on_net_event(
+            &ev(
+                1_000,
+                700,
+                Direction::In,
+                Ipv4Addr::new(1, 1, 1, 1),
+                443,
+                900,
+            ),
+            &mut gone,
+        );
+        c.advance(60);
+        let rows = cap.drain_minutes();
+        let a: u64 = rows
+            .iter()
+            .filter(|r| r.key.app == r"c:\t\a1test.exe")
+            .map(|r| r.bytes_in + r.bytes_out)
+            .sum();
+        assert_eq!(a, 1000);
+        assert!(rows.iter().all(|r| r.key.app != "unknown"));
+        // PID reuse: a new start replaces the mapping.
+        cap.on_process_start(700, Some(proc_at(r"c:\t\other.exe", 1_100)));
+        cap.on_net_event(
+            &ev(
+                1_100,
+                700,
+                Direction::Out,
+                Ipv4Addr::new(1, 1, 1, 1),
+                443,
+                5,
+            ),
+            &mut gone,
+        );
+        c.advance(60);
+        assert!(cap
+            .drain_minutes()
+            .iter()
+            .any(|r| r.key.app == r"c:\t\other.exe"));
+    }
+
+    #[test]
+    fn stopped_pids_are_pruned_after_the_grace_period() {
+        let mut pc = ProcCache::default();
+        let mut gone = FakeResolver(HashMap::new());
+        for pid in 0..70u32 {
+            pc.started(pid, Some(proc_at(r"c:\t\x.exe", 0)));
+            pc.stopped(pid, 0);
+        }
+        assert_eq!(pc.get(5, &mut gone), r"c:\t\x.exe", "kept within the grace");
+        pc.started(500, Some(proc_at(r"c:\t\y.exe", 0)));
+        pc.stopped(500, STOPPED_GRACE + 1);
+        assert_eq!(pc.get(5, &mut gone), "unknown", "pruned after the grace");
+        assert_eq!(pc.get(500, &mut gone), r"c:\t\y.exe");
     }
 
     #[test]
@@ -348,14 +465,20 @@ mod tests {
             );
         }
         assert_eq!(n.load(Ordering::SeqCst), 1);
-        cap.on_process_start(7);
+        // A start event without an image forgets the reused PID: resolved again.
+        cap.on_process_start(7, None);
         cap.on_net_event(
             &ev(0, 7, Direction::Out, Ipv4Addr::new(1, 1, 1, 1), 80, 1),
             &mut r,
         );
         assert_eq!(n.load(Ordering::SeqCst), 2);
+        // A stop keeps the mapping for late events (no new resolve).
         cap.on_process_stop(7);
-        assert!(cap.procs.is_empty());
+        cap.on_net_event(
+            &ev(0, 7, Direction::Out, Ipv4Addr::new(1, 1, 1, 1), 80, 1),
+            &mut r,
+        );
+        assert_eq!(n.load(Ordering::SeqCst), 2);
     }
 
     #[test]

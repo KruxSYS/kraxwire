@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::alerts::AlertSettings;
+use crate::alerts::{Alert, AlertSettings, Severity};
 use crate::dataplan::DataPlan;
 use crate::retention::Retention;
 
@@ -46,7 +46,7 @@ impl Default for Settings {
             retention: Retention::default(),
             alerts: AlertSettings::default(),
             data_plan: DataPlan::default(),
-            connectivity_debounce_s: 10,
+            connectivity_debounce_s: 5,
         }
     }
 }
@@ -55,6 +55,23 @@ impl Settings {
     /// Notifications shown now? (Alerts are recorded regardless.)
     pub fn notify_now(&self, now: i64) -> bool {
         self.notifications && self.snooze_until.is_none_or(|u| u <= now)
+    }
+
+    /// Snooze active at `now`?
+    pub fn snoozed(&self, now: i64) -> bool {
+        self.snooze_until.is_some_and(|u| u > now)
+    }
+
+    /// Should this stored alert be shown as a notification (toast / tray popup)?
+    ///
+    /// Decision (A23/A25): a *disabled* type is never generated or stored. A *snoozed* alert
+    /// is still stored (unread, so it is waiting in the list when the snooze ends) and still
+    /// pushed to the GUI's list, but with `notify = false`: no toast, no popup. "Logs"
+    /// severity alerts never pop up.
+    pub fn notify_alert(&self, alert: &Alert, now: i64) -> bool {
+        self.alerts.enabled(alert.kind)
+            && alert.severity == Severity::Important
+            && self.notify_now(now)
     }
 }
 
@@ -70,6 +87,38 @@ mod tests {
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
     }
+    #[test]
+    fn a25_snoozed_alert_is_stored_but_not_notified() {
+        use crate::alerts::{AlertEngine, AlertKind};
+        use crate::clock::FakeClock;
+        let clock = FakeClock::at(1_000);
+        let mut s = Settings::default();
+        let e = AlertEngine::new(clock, s.alerts.clone(), 5);
+        let a = e
+            .system_file_changed(r"c:\windows\system32\drivers\etc\hosts")
+            .unwrap();
+        assert!(s.notify_alert(&a, 1_000));
+        s.snooze_until = Some(2_000);
+        assert!(s.snoozed(1_000));
+        assert!(!s.notify_alert(&a, 1_000), "snoozed: no notification");
+        assert!(
+            !a.read,
+            "but the alert itself is generated (and stored) unread"
+        );
+        assert!(s.notify_alert(&a, 2_000), "snooze over");
+        // A disabled type is not generated at all.
+        s.alerts.set(AlertKind::SystemFileChanged, false);
+        let e = AlertEngine::new(FakeClock::at(1_000), s.alerts.clone(), 5);
+        assert!(e.system_file_changed("hosts").is_none());
+        // Logs-severity alerts never pop up.
+        s.snooze_until = None;
+        let e = AlertEngine::new(FakeClock::at(1_000), Default::default(), 0);
+        let mut e = e;
+        e.observe_connectivity(true);
+        let lost = e.observe_connectivity(false).unwrap();
+        assert!(!s.notify_alert(&lost, 1_000));
+    }
+
     #[test]
     fn a25_snooze_suppresses_notifications() {
         let mut s = Settings::default();

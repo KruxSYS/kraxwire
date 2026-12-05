@@ -13,6 +13,7 @@ pub mod dataplan;
 pub mod db;
 pub mod ipc;
 pub mod model;
+pub mod monitors;
 pub mod netclass;
 pub mod retention;
 pub mod rules;

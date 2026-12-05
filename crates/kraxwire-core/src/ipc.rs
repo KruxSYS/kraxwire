@@ -285,15 +285,22 @@ impl IpcError {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Pushed events (subscriptions).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t")]
 pub enum Event {
     /// 1 Hz live traffic (topic Live).
     Live(LiveSample),
-    /// A new alert was stored (topic Alerts).
+    /// A new alert was stored (topic Alerts). `notify` is false while snoozed, for disabled
+    /// notifications and for "Logs" severity: the GUI then only refreshes its list.
     AlertRaised {
         alert: Alert,
+        #[serde(default = "default_true")]
+        notify: bool,
     },
     /// A new Ask-to-connect prompt (topic Ask).
     AskRequested {
@@ -853,6 +860,7 @@ mod tests {
             }),
             Event::AlertRaised {
                 alert: sample_alert(),
+                notify: false,
             },
             Event::AskRequested {
                 request: sample_ask(),

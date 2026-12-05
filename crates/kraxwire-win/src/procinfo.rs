@@ -97,6 +97,31 @@ pub fn running_apps(names: &[&str]) -> std::collections::HashSet<String> {
     out
 }
 
+/// Current drive-letter → NT device mapping.
+pub fn dos_drives() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for letter in b'A'..=b'Z' {
+        let drive = format!("{}:", letter as char);
+        let name: Vec<u16> = drive.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut buf = vec![0u16; 1024];
+        let n = unsafe {
+            windows::Win32::Storage::FileSystem::QueryDosDeviceW(
+                PCWSTR(name.as_ptr()),
+                Some(&mut buf),
+            )
+        } as usize;
+        if n == 0 {
+            continue;
+        }
+        // The buffer holds a multi-string; the first entry is the current target.
+        let end = buf[..n].iter().position(|w| *w == 0).unwrap_or(n);
+        if end > 0 {
+            out.push((drive, String::from_utf16_lossy(&buf[..end])));
+        }
+    }
+    out
+}
+
 /// `kraxwire_core::capture::ProcResolver` backed by the live process list.
 #[derive(Debug, Default)]
 pub struct WindowsResolver;

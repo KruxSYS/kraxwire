@@ -24,7 +24,6 @@ use uuid::Uuid;
 use windows::core::{GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
-use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
 use windows::Win32::System::Rpc::SEC_WINNT_AUTH_IDENTITY_W;
 
 /// `ERROR_SUCCESS`.
@@ -61,26 +60,6 @@ struct CbCtx {
     filters: Mutex<HashMap<u64, (FilterKind, Layer)>>,
     /// (`C:`, `\Device\HarddiskVolume3`) pairs to turn WFP app ids into DOS paths.
     drives: Mutex<Vec<(String, String)>>,
-}
-
-/// Current drive-letter → NT device mapping.
-pub fn dos_drives() -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for letter in b'A'..=b'Z' {
-        let drive = format!("{}:", letter as char);
-        let name = wide(&drive);
-        let mut buf = vec![0u16; 1024];
-        let n = unsafe { QueryDosDeviceW(PCWSTR(name.as_ptr()), Some(&mut buf)) } as usize;
-        if n == 0 {
-            continue;
-        }
-        // The buffer holds a multi-string; the first entry is the current target.
-        let end = buf[..n].iter().position(|w| *w == 0).unwrap_or(n);
-        if end > 0 {
-            out.push((drive, String::from_utf16_lossy(&buf[..end])));
-        }
-    }
-    out
 }
 
 fn guid(u: Uuid) -> GUID {
@@ -156,7 +135,7 @@ unsafe extern "system" fn on_net_event(
         if mapped == raw {
             drop(drives);
             // A drive that appeared after start (USB stick, mapped volume): refresh once.
-            let fresh = dos_drives();
+            let fresh = crate::procinfo::dos_drives();
             let mapped = kraxwire_core::model::nt_to_dos(&raw, &fresh);
             *ctx.drives.lock().unwrap_or_else(|e| e.into_inner()) = fresh;
             mapped
@@ -258,7 +237,7 @@ impl Wfp {
         let ctx = Arc::new(CbCtx {
             tx,
             filters: Mutex::new(HashMap::new()),
-            drives: Mutex::new(dos_drives()),
+            drives: Mutex::new(crate::procinfo::dos_drives()),
         });
         let mut sub = HANDLE::default();
         let subscription = FWPM_NET_EVENT_SUBSCRIPTION0 {

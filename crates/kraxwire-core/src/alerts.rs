@@ -240,6 +240,16 @@ pub fn app_changes(old: &AppInfo, new: &AppInfo) -> Vec<AppChange> {
     v
 }
 
+/// A2: re-hash (and re-read signer/version) only when the file's size or mtime differs from
+/// the stored record, or the record has no hash yet. Unknown current stats (file vanished,
+/// access denied) never trigger a re-hash.
+pub fn needs_rehash(stored: &AppInfo, size: Option<u64>, mtime: Option<i64>) -> bool {
+    if size.is_none() && mtime.is_none() {
+        return false;
+    }
+    stored.sha256.is_none() || stored.size != size || stored.mtime != mtime
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct ConnState {
     reported: Option<bool>,
@@ -399,53 +409,72 @@ impl AlertEngine {
         )
     }
 
-    /// A3: check usage against the data plan. 75 % and 100 % each fire once per period.
-    pub fn data_plan(&mut self, plan: &DataPlan, used: u64, tz_offset_s: i32) -> Option<Alert> {
+    /// A3: check usage against the data plan. 75 % and 100 % each fire once per period; a
+    /// check that crosses both at once returns both, 75 % first, so the history always shows
+    /// "Nearing traffic limit" before "Traffic limit reached".
+    pub fn data_plan(&mut self, plan: &DataPlan, used: u64, tz_offset_s: i32) -> Vec<Alert> {
+        let mut out = Vec::new();
         if !plan.enabled {
-            return None;
+            return out;
         }
         let (start, end) = period_bounds(plan, self.clock.now(), tz_offset_s);
-        let pct = percent_used(plan, used);
-        let level = if pct >= 100 {
-            100
-        } else if pct >= 75 {
-            75
-        } else {
-            return None;
-        };
-        if self.plan_fired.contains(&(start, level)) {
-            return None;
-        }
-        self.plan_fired.insert((start, level));
-        if level == 100 {
-            self.plan_fired.insert((start, 75));
-        }
+        // A new period forgets the marks of older ones.
         self.plan_fired.retain(|(s, _)| *s >= start);
-        let (title, body) = if level == 100 {
-            (
-                "Traffic limit reached",
-                format!(
-                    "You just hit your {} traffic limit.",
-                    human_bytes(plan.limit_bytes)
-                ),
-            )
-        } else {
-            (
-                "Nearing traffic limit",
-                format!(
-                    "You used 75% of your {} traffic limit.",
-                    human_bytes(plan.limit_bytes)
-                ),
-            )
-        };
-        self.emit(
-            AlertKind::DataPlan,
-            None,
-            None,
-            title.into(),
-            body,
-            serde_json::json!({ "level": level, "used": used, "limit": plan.limit_bytes, "period_start": start, "period_end": end }),
-        )
+        let pct = percent_used(plan, used);
+        for level in [75u32, 100] {
+            if pct < level || !self.plan_fired.insert((start, level)) {
+                continue;
+            }
+            let (title, body) = if level == 100 {
+                (
+                    "Traffic limit reached",
+                    format!(
+                        "You just hit your {} traffic limit.",
+                        human_bytes(plan.limit_bytes)
+                    ),
+                )
+            } else {
+                (
+                    "Nearing traffic limit",
+                    format!(
+                        "You used 75% of your {} traffic limit.",
+                        human_bytes(plan.limit_bytes)
+                    ),
+                )
+            };
+            out.extend(self.emit(
+                AlertKind::DataPlan,
+                None,
+                None,
+                title.into(),
+                body,
+                serde_json::json!({ "level": level, "used": used, "limit": plan.limit_bytes, "period_start": start, "period_end": end }),
+            ));
+        }
+        out
+    }
+
+    /// Data-plan levels already fired, as `(period_start, level)`, for persisting across
+    /// service restarts.
+    pub fn plan_fired(&self) -> Vec<(i64, u32)> {
+        let mut v: Vec<_> = self.plan_fired.iter().copied().collect();
+        v.sort();
+        v
+    }
+
+    /// Restore persisted data-plan marks (see [`AlertEngine::plan_fired`]).
+    pub fn restore_plan_fired(&mut self, marks: &[(i64, u32)]) {
+        self.plan_fired = marks.iter().copied().collect();
+    }
+
+    /// The plan itself changed (limit, period, direction…): thresholds are evaluated afresh.
+    pub fn reset_plan(&mut self) {
+        self.plan_fired.clear();
+    }
+
+    /// Whether alerts of this kind are generated at all.
+    pub fn enabled(&self, k: AlertKind) -> bool {
+        self.settings.enabled(k)
     }
 
     /// A5: an Ask-to-connect prompt was raised.
@@ -681,6 +710,19 @@ mod tests {
     }
 
     #[test]
+    fn a2_rehash_only_when_size_or_mtime_changes() {
+        let mut stored = app("c:\\t\\a.exe");
+        stored.size = Some(100);
+        stored.mtime = Some(5);
+        assert!(!needs_rehash(&stored, Some(100), Some(5)));
+        assert!(needs_rehash(&stored, Some(101), Some(5)));
+        assert!(needs_rehash(&stored, Some(100), Some(6)));
+        assert!(!needs_rehash(&stored, None, None), "unreadable file: keep");
+        stored.sha256 = None;
+        assert!(needs_rehash(&stored, Some(100), Some(5)), "never hashed");
+    }
+
+    #[test]
     fn a3_data_plan_75_and_100_once_per_period() {
         let (mut e, c) = engine();
         let plan = DataPlan {
@@ -689,20 +731,17 @@ mod tests {
             limit_bytes: 1000,
             ..Default::default()
         };
-        assert!(e.data_plan(&plan, 500, 0).is_none());
-        let a = e.data_plan(&plan, 760, 0).unwrap();
-        assert_eq!(a.data["level"], 75);
-        assert_eq!(a.title, "Nearing traffic limit");
-        assert!(e.data_plan(&plan, 800, 0).is_none(), "75 % only once");
-        let a = e.data_plan(&plan, 1000, 0).unwrap();
-        assert_eq!(a.data["level"], 100);
-        assert!(a.body.contains("1000 B") || a.body.contains("traffic limit"));
-        assert!(e.data_plan(&plan, 5000, 0).is_none(), "100 % only once");
-        // next day: fires again; jumping straight to 100 % fires 100 only
-        c.advance(86_400);
-        let a = e.data_plan(&plan, 2000, 0).unwrap();
-        assert_eq!(a.data["level"], 100);
-        assert!(e.data_plan(&plan, 2000, 0).is_none());
+        assert!(e.data_plan(&plan, 500, 0).is_empty());
+        let a = e.data_plan(&plan, 760, 0);
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].data["level"], 75);
+        assert_eq!(a[0].title, "Nearing traffic limit");
+        assert!(e.data_plan(&plan, 800, 0).is_empty(), "75 % only once");
+        let a = e.data_plan(&plan, 1000, 0);
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].data["level"], 100);
+        assert!(a[0].body.contains("traffic limit"));
+        assert!(e.data_plan(&plan, 5000, 0).is_empty(), "100 % only once");
         assert!(e
             .data_plan(
                 &DataPlan {
@@ -712,9 +751,49 @@ mod tests {
                 99999,
                 0
             )
-            .is_none());
+            .is_empty());
         let mut e2 = AlertEngine::new(c, disabled(AlertKind::DataPlan), 10);
-        assert!(e2.data_plan(&plan, 5000, 0).is_none());
+        assert!(e2.data_plan(&plan, 5000, 0).is_empty());
+    }
+
+    #[test]
+    fn a3_crossing_both_levels_at_once_fires_75_then_100() {
+        let (mut e, _) = engine();
+        let plan = DataPlan {
+            enabled: true,
+            period: PlanPeriod::Day,
+            limit_bytes: 1000,
+            ..Default::default()
+        };
+        let a = e.data_plan(&plan, 3000, 0);
+        let levels: Vec<_> = a.iter().map(|x| x.data["level"].clone()).collect();
+        assert_eq!(levels, vec![75, 100]);
+        assert!(e.data_plan(&plan, 9000, 0).is_empty());
+    }
+
+    #[test]
+    fn a3_period_rollover_and_restart_persistence() {
+        let (mut e, c) = engine();
+        let plan = DataPlan {
+            enabled: true,
+            period: PlanPeriod::Day,
+            limit_bytes: 1000,
+            ..Default::default()
+        };
+        assert_eq!(e.data_plan(&plan, 800, 0).len(), 1);
+        // A restarted service restores the marks: nothing fires twice in the same period.
+        let marks = e.plan_fired();
+        let mut e2 = AlertEngine::new(c.clone(), AlertSettings::default(), 10);
+        e2.restore_plan_fired(&marks);
+        assert!(e2.data_plan(&plan, 800, 0).is_empty());
+        assert_eq!(e2.data_plan(&plan, 1000, 0).len(), 1, "100 % still pending");
+        // Next day (local midnight with a +1 h offset is 23:00 UTC): fires again from 75 %.
+        c.advance(86_400 - 3_600);
+        assert_eq!(e2.data_plan(&plan, 800, 3_600).len(), 1);
+        assert_eq!(e2.plan_fired().len(), 1, "old period marks dropped");
+        // A changed plan re-evaluates in the same period.
+        e2.reset_plan();
+        assert_eq!(e2.data_plan(&plan, 800, 3_600).len(), 1);
     }
 
     #[test]
@@ -749,6 +828,76 @@ mod tests {
         e.observe_connectivity(false);
         c.advance(10);
         assert!(e.observe_connectivity(false).is_none());
+    }
+
+    #[test]
+    fn a4_vm_scenario_20s_outage_polled_every_second() {
+        // The deferred VM test: the NIC is off for 20 s; the service samples every second
+        // with the default 5 s debounce. Exactly one "lost" and one "restored" alert.
+        let c = FakeClock::at(1_000);
+        let mut e = AlertEngine::new(c.clone(), AlertSettings::default(), 5);
+        let mut alerts = Vec::new();
+        let mut sample = |e: &mut AlertEngine, up: bool| {
+            if let Some(a) = e.observe_connectivity(up) {
+                alerts.push((c.now(), a.body));
+            }
+            c.advance(1);
+        };
+        for _ in 0..10 {
+            sample(&mut e, true);
+        }
+        let off_at = c.now();
+        for _ in 0..20 {
+            sample(&mut e, false);
+        }
+        // NCSI needs a few seconds after the NIC is back before it reports Internet again.
+        for _ in 0..3 {
+            sample(&mut e, false);
+        }
+        let on_at = c.now();
+        for _ in 0..15 {
+            sample(&mut e, true);
+        }
+        assert_eq!(alerts.len(), 2, "{alerts:?}");
+        assert_eq!(alerts[0].1, "Internet connection was lost.");
+        assert_eq!(alerts[0].0, off_at + 5);
+        assert_eq!(alerts[1].1, "Internet connection now available.");
+        assert_eq!(alerts[1].0, on_at + 5);
+    }
+
+    #[test]
+    fn a5_one_alert_per_deduplicated_prompt() {
+        use crate::ask::{AskDecision, AskQueue, ASK_LATER_COOLDOWN};
+        let (e, c) = engine();
+        let mut q = AskQueue::new(c.clone());
+        let app = r"c:\pipeline\kraxwire\a5test.exe";
+        // The service raises an alert only when on_drop returns a new request.
+        let raise = |q: &mut AskQueue, dir: Direction, remote: &str| {
+            q.on_drop(app, dir, remote, None)
+                .and_then(|r| e.ask_request(&r))
+        };
+        let mut alerts: Vec<Alert> = Vec::new();
+        for remote in [
+            "104.20.23.154:443",
+            "104.20.23.154:443",
+            "172.66.147.243:443",
+        ] {
+            alerts.extend(raise(&mut q, Direction::Out, remote));
+        }
+        assert_eq!(alerts.len(), 1, "three dropped runs, one prompt, one alert");
+        assert_eq!(q.pending()[0].attempts, 3);
+        alerts.extend(raise(&mut q, Direction::In, "10.0.0.5:5000"));
+        assert_eq!(alerts.len(), 2, "other direction is a new prompt");
+        // Ask later: no prompt and no alert during the cooldown, then again.
+        let id = q.pending()[0].id;
+        q.answer(id, AskDecision::AskLater, false).unwrap();
+        alerts.extend(raise(&mut q, Direction::Out, "104.20.23.154:443"));
+        assert_eq!(alerts.len(), 2);
+        c.advance(ASK_LATER_COOLDOWN);
+        q.tick();
+        alerts.extend(raise(&mut q, Direction::Out, "104.20.23.154:443"));
+        assert_eq!(alerts.len(), 3);
+        assert!(alerts.iter().all(|a| a.kind == AlertKind::AskToConnect));
     }
 
     #[test]
@@ -796,15 +945,18 @@ mod tests {
                     }
                     AlertKind::AwayReport => e.away_report(0, 100, 3, 1),
                     AlertKind::ArpChanged => e.arp_changed("192.168.1.1", "aa", "bb"),
-                    AlertKind::DataPlan => e.data_plan(
-                        &DataPlan {
-                            enabled: true,
-                            limit_bytes: 10,
-                            ..Default::default()
-                        },
-                        100,
-                        0,
-                    ),
+                    AlertKind::DataPlan => e
+                        .data_plan(
+                            &DataPlan {
+                                enabled: true,
+                                limit_bytes: 10,
+                                ..Default::default()
+                            },
+                            100,
+                            0,
+                        )
+                        .into_iter()
+                        .next(),
                     AlertKind::ProxyChanged => e.proxy_changed("http=proxy:8080"),
                     AlertKind::DnsServersChanged => {
                         e.dns_servers_changed("Ethernet", &["1.1.1.1".into()], &[])
