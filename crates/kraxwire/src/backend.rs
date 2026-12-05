@@ -25,6 +25,17 @@ pub trait Service: Send {
     fn events(&mut self) -> Vec<Event>;
     /// Whether changes are possible (elevated control pipe or demo).
     fn can_change(&self) -> bool;
+    /// Publisher and version of an executable that may not be in the apps table yet (an app
+    /// blocked by Ask to connect has no traffic, so the service never looked at it).
+    fn app_meta(&mut self, _path: &str) -> AppMeta {
+        AppMeta::default()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AppMeta {
+    pub publisher: Option<String>,
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +97,7 @@ pub enum Tab {
     Usage,
     Firewall,
     Alerts,
+    Settings,
 }
 
 /// Everything the views draw from.
@@ -113,6 +125,10 @@ pub struct Model {
     pub unread: u64,
     pub settings: Option<Settings>,
     pub ask: Vec<AskRequest>,
+    /// Alerts to show as popups (`AlertRaised` with `notify = true`); the UI drains this.
+    pub new_toasts: Vec<Alert>,
+    /// Publisher/version of the apps in the Ask queue.
+    pub ask_meta: HashMap<String, AppMeta>,
     /// Last failed change (shown as a banner until dismissed).
     pub error: Option<String>,
     /// The last change was refused for lack of rights.
@@ -268,6 +284,7 @@ struct Worker {
     dirty_rules: bool,
     dirty_alerts: bool,
     dirty_apps: bool,
+    dirty_ask: bool,
 }
 
 impl Worker {
@@ -290,6 +307,7 @@ impl Worker {
             dirty_rules: true,
             dirty_alerts: true,
             dirty_apps: true,
+            dirty_ask: true,
         }
     }
 
@@ -367,11 +385,17 @@ impl Worker {
                             m.live.pop_front();
                         }
                     }
-                    Event::AlertRaised { .. } => self.dirty_alerts = true,
+                    Event::AlertRaised { alert, notify } => {
+                        self.dirty_alerts = true;
+                        if notify {
+                            self.model().new_toasts.push(alert);
+                        }
+                    }
                     Event::FirewallChanged { .. } => self.dirty_rules = true,
                     Event::AppSeen { .. } => self.dirty_apps = true,
                     Event::AskRequested { .. } | Event::AskResolved { .. } => {
-                        self.dirty_rules = true
+                        self.dirty_rules = true;
+                        self.dirty_ask = true;
                     }
                     Event::ServiceStopping => {
                         self.model().conn = Some(Conn::ServiceNotRunning);
@@ -380,6 +404,7 @@ impl Worker {
             }
             let wants = self.wants.lock().unwrap_or_else(|e| e.into_inner()).clone();
             changed |= self.refresh(&wants);
+            changed |= crate::icons::extract_requested(4);
             {
                 let can = self.svc.can_change();
                 self.model().can_change = can;
@@ -429,7 +454,41 @@ impl Worker {
         } else if w.tab == Tab::Alerts && self.model().alerts_for.as_ref() != Some(&w.alerts) {
             self.dirty_alerts = true;
         }
+        // The Ask popup works on every tab (and with the window hidden).
+        if self.dirty_ask || self.due("ask", Duration::from_secs(2)) {
+            self.dirty_ask = false;
+            if let Some(Response::AskQueue { pending }) = self.ask(Request::GetAskQueue) {
+                let missing: Vec<String> = {
+                    let m = self.model();
+                    pending
+                        .iter()
+                        .map(|r| r.app.clone())
+                        .filter(|a| !m.ask_meta.contains_key(a))
+                        .collect()
+                };
+                for app in missing {
+                    let meta = self.svc.app_meta(&app);
+                    self.model().ask_meta.insert(app, meta);
+                }
+                let mut m = self.model();
+                if m.ask != pending {
+                    m.ask = pending;
+                    fetched = true;
+                }
+            }
+        }
         match w.tab {
+            Tab::Settings => {
+                if self.dirty_rules || self.due("rules", Duration::from_secs(3)) {
+                    self.dirty_rules = false;
+                    if let Some(Response::Rules { state, rules }) = self.ask(Request::GetRules) {
+                        let mut m = self.model();
+                        m.fw_state = Some(state);
+                        m.rules = rules;
+                        fetched = true;
+                    }
+                }
+            }
             Tab::Graph => {
                 let key = (w.scale, w.filter.clone(), w.paused_at);
                 let stale = self.model().graph_for.as_ref() != Some(&key);
@@ -493,9 +552,6 @@ impl Worker {
                         self.ask(Request::GetConnections { app: None })
                     {
                         self.model().connections = connections;
-                    }
-                    if let Some(Response::AskQueue { pending }) = self.ask(Request::GetAskQueue) {
-                        self.model().ask = pending;
                     }
                 }
                 if self.dirty_apps || self.due("apps", Duration::from_secs(10)) {
@@ -703,6 +759,14 @@ mod pipe {
 
         fn can_change(&self) -> bool {
             self.kind == PipeKind::Ctl
+        }
+
+        fn app_meta(&mut self, path: &str) -> super::AppMeta {
+            let info = kraxwire_win::procinfo::collect(std::path::Path::new(path), false);
+            super::AppMeta {
+                publisher: info.publisher,
+                version: info.version,
+            }
         }
     }
 }

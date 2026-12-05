@@ -3,6 +3,7 @@
 pub mod alerts;
 pub mod firewall;
 pub mod graph;
+pub mod settings;
 pub mod usage;
 
 use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke, Vec2};

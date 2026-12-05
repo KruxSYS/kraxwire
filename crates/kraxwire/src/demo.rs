@@ -149,6 +149,10 @@ pub struct DemoService {
     pending: Vec<Event>,
     /// Burst in progress: (app index, seconds left, bytes/s).
     burst: Option<(usize, u32, f64)>,
+    /// Scripted demo events already emitted (toast at +3 s, second Ask request at +6 s).
+    script_step: u8,
+    /// Behave like a non-elevated View connection (`--read-only`): changes are refused.
+    read_only: bool,
 }
 
 impl DemoService {
@@ -244,8 +248,13 @@ impl DemoService {
             last_sec: now - 1,
             pending: Vec::new(),
             burst: None,
+            script_step: 0,
+            read_only: std::env::args().any(|a| a == "--read-only"),
         };
         demo.sample_alerts(now);
+        if std::env::args().any(|a| a == "--snoozed") {
+            demo.settings.snooze_until = Some(now + 3_600);
+        }
         // Pre-fill the 5-minute ring so the live graph is not empty at start.
         for t in (now - 300)..now {
             demo.generate_second(t);
@@ -388,6 +397,48 @@ impl DemoService {
         let rows = self.capture.drain_minutes();
         if !rows.is_empty() {
             let _ = self.db.add_traffic(&rows, ts);
+        }
+    }
+
+    /// Live popups for the demo: a "first network activity" toast, then a second Ask request
+    /// (so the popup shows "1 of 2").
+    fn script(&mut self) {
+        let t = self.started.elapsed().as_secs_f64();
+        if self.script_step == 0 && t >= 3.0 {
+            self.script_step = 1;
+            let app = AppInfo {
+                path: r"c:\users\pipe\appdata\roaming\zoom\bin\zoom.exe".into(),
+                name: "zoom.exe".into(),
+                publisher: Some("Zoom Video Communications, Inc.".into()),
+                version: Some("6.3.0".into()),
+                ..Default::default()
+            };
+            if let Some(mut a) =
+                self.alerts
+                    .first_activity(&app, Some("170.114.52.2"), Some("zoom.us"))
+            {
+                let _ = self.db.insert_alert(&mut a);
+                self.pending.push(Event::AlertRaised {
+                    alert: a,
+                    notify: self.settings.notify_now(now_s()),
+                });
+            }
+        }
+        if self.script_step == 1 && t >= 6.0 {
+            self.script_step = 2;
+            if let Some(r) = self.ask.on_drop(
+                r"c:\tools\nmap\nmap.exe",
+                Direction::Out,
+                "45.33.32.156:443",
+                Some("scanme.nmap.org"),
+            ) {
+                if let Some(mut a) = self.alerts.ask_request(&r) {
+                    let _ = self.db.insert_alert(&mut a);
+                    let notify = self.settings.notify_alert(&a, now_s());
+                    self.pending.push(Event::AlertRaised { alert: a, notify });
+                }
+                self.pending.push(Event::AskRequested { request: r });
+            }
         }
     }
 
@@ -606,10 +657,17 @@ impl DemoService {
 
 impl Service for DemoService {
     fn request(&mut self, req: Request) -> Result<Response, ServiceError> {
+        if self.read_only && req.is_mutating() {
+            return Err(ServiceError::Forbidden(format!(
+                "{} needs the control pipe (administrator)",
+                req.name()
+            )));
+        }
         self.handle(req).map_err(|e| ServiceError::Other(e.message))
     }
 
     fn events(&mut self) -> Vec<Event> {
+        self.script();
         let now = now_s() - 1;
         if now > self.last_sec {
             for t in (self.last_sec + 1).max(now - 5)..=now {
@@ -621,7 +679,20 @@ impl Service for DemoService {
     }
 
     fn can_change(&self) -> bool {
-        true
+        !self.read_only
+    }
+
+    fn app_meta(&mut self, path: &str) -> crate::backend::AppMeta {
+        match self.db.get_app(path).ok().flatten() {
+            Some(a) => crate::backend::AppMeta {
+                publisher: a.publisher,
+                version: a.version,
+            },
+            None => crate::backend::AppMeta {
+                publisher: None,
+                version: Some("2.4.1".into()),
+            },
+        }
     }
 }
 

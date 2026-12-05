@@ -366,7 +366,7 @@ impl App {
             let mut inner = self.shared.inner();
             let now = self.shared.clock.now();
             let rows = inner.capture.drain_minutes();
-            if !rows.is_empty() {
+            if !rows.is_empty() && !inner.settings.incognito {
                 if let Err(e) = inner.db.add_traffic(&rows, now) {
                     log::error!("final traffic flush failed: {e}");
                 }
@@ -808,7 +808,12 @@ fn tick_loop(shared: Arc<Shared>) {
             }
 
             // Flush partial minute rows (upsert-add, so flushing often is safe).
-            let rows = inner.capture.drain_minutes();
+            let mut rows = inner.capture.drain_minutes();
+            if inner.settings.incognito {
+                // "Pause recording" (GlassWire's Incognito): live samples keep flowing, but
+                // nothing is written to the history.
+                rows.clear();
+            }
             if !rows.is_empty() {
                 // Per app, the remote that best describes "connected to": the busiest
                 // non-loopback host (curl, for one, also talks to itself over loopback).
@@ -1414,6 +1419,17 @@ impl Handler for SvcHandler {
                 let s = inner.settings.clone();
                 inner.db.save_settings(&s).map_err(db_err)?;
                 log::info!("snooze until {until:?}");
+                Ok(Response::Ok)
+            }
+            Request::SetIncognito { on } => {
+                let mut inner = self.shared.inner();
+                inner.settings.incognito = on;
+                let s = inner.settings.clone();
+                inner.db.save_settings(&s).map_err(db_err)?;
+                log::info!(
+                    "recording {}",
+                    if on { "paused (incognito)" } else { "resumed" }
+                );
                 Ok(Response::Ok)
             }
             Request::ClearHistory { before } => {

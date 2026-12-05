@@ -7,8 +7,8 @@ OUT=${1:-/work/projects/kraxwire/.pipeline/screenshots/m9}
 BIN=${2:-target/debug/kraxwire}
 mkdir -p "$OUT"
 export DISPLAY=${DISPLAY:-:99}
-for tab in graph usage firewall alerts; do
-  "$BIN" --demo --tab "$tab" --size 1280x800 >/tmp/kraxwire-gui-$tab.log 2>&1 &
+for tab in ${TABS:-graph usage firewall alerts settings}; do
+  "$BIN" --demo --tab "$tab" --size "${SIZE:-1280x800}" >/tmp/kraxwire-gui-$tab.log 2>&1 &
   pid=$!
   wid=""
   for _ in $(seq 1 40); do
@@ -18,7 +18,8 @@ for tab in graph usage firewall alerts; do
   done
   sleep "${SETTLE:-6}"
   if [ -n "$wid" ]; then
-    xdotool windowraise "$wid" 2>/dev/null || true
+    # Top-left, so the bottom-right popup corner does not overlap the capture.
+    xdotool windowmove "$wid" 0 0 windowraise "$wid" 2>/dev/null || true
     sleep 0.5
     import -window "$wid" "$OUT/$tab.png"
     echo "$OUT/$tab.png"

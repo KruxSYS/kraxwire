@@ -21,3 +21,4 @@ serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 kraxwire-win.workspace = true
+tray-icon = "0.28"

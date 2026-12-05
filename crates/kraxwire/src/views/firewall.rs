@@ -21,6 +21,8 @@ pub struct FirewallView {
     confirm_mode: Option<FirewallMode>,
     confirm_reset: bool,
     remember: bool,
+    /// App shown in the detail pane.
+    selected: Option<String>,
 }
 
 /// Why an app cannot be blocked (mirrors the service's check; the service has the final say).
@@ -292,125 +294,197 @@ impl FirewallView {
             empty(ui, "No apps in this list.");
         }
         let info_of = |k: &str| apps.iter().find(|a| a.path == k);
-        egui::ScrollArea::vertical()
-            .id_salt("fw-list")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                egui::Grid::new("fw-grid")
-                    .num_columns(6)
-                    .striped(true)
-                    .min_row_height(40.0)
-                    .spacing(Vec2::new(16.0, 6.0))
-                    .show(ui, |ui| {
-                        for h in [
-                            "",
-                            "App",
-                            "Traffic (24 h)",
-                            "Connections",
-                            "Status",
-                            "Block",
-                        ] {
-                            ui.label(RichText::new(h).small().color(theme::TEXT_DIM));
-                        }
-                        ui.end_row();
-                        for k in &keys {
-                            let info = info_of(k);
-                            let rule = rule_of.get(k.as_str()).copied();
-                            theme::app_chip(ui, k, 26.0);
-                            ui.vertical(|ui| {
-                                ui.set_min_width(260.0);
-                                ui.label(
-                                    RichText::new(theme::app_name(k)).font(theme::medium(14.0)),
-                                )
-                                .on_hover_text(k);
-                                match info.and_then(|i| i.publisher.clone()) {
-                                    Some(p) => {
-                                        ui.label(RichText::new(p).small().color(theme::TEXT_DIM));
+        if self.selected.as_ref().is_none_or(|s| !keys.contains(s)) {
+            self.selected = keys.first().cloned();
+        }
+        let avail = ui.available_size();
+        let pane_w = (avail.x * 0.36).clamp(300.0, 480.0);
+        let mut select: Option<String> = None;
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                Vec2::new(avail.x - pane_w - 10.0, avail.y),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("fw-list")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            egui::Grid::new("fw-grid")
+                                .num_columns(6)
+                                .striped(true)
+                                .min_row_height(40.0)
+                                .spacing(Vec2::new(16.0, 6.0))
+                                .show(ui, |ui| {
+                                    for h in [
+                                        "",
+                                        "App",
+                                        "Traffic (24 h)",
+                                        "Connections",
+                                        "Status",
+                                        "Block",
+                                    ] {
+                                        ui.label(RichText::new(h).small().color(theme::TEXT_DIM));
                                     }
-                                    None if k != "system" => {
-                                        ui.label(
-                                            RichText::new("Unsigned").small().color(theme::DANGER),
-                                        );
-                                    }
-                                    None => {}
-                                }
-                            });
-                            let (bi, bo) = traffic.get(k).copied().unwrap_or((0, 0));
-                            ui.horizontal(|ui| {
-                                crate::views::in_out(ui, &theme::bytes(bi), &theme::bytes(bo));
-                            });
-                            let remotes = conn_count.get(k.as_str()).cloned().unwrap_or_default();
-                            let r = ui.label(format!("{}", remotes.len()));
-                            if !remotes.is_empty() {
-                                r.on_hover_text(remotes.join("\n"));
-                            }
-                            let essential = k == "system"
-                                || state.essentials.iter().any(|e| e == k)
-                                || unblockable(k).is_some();
-                            ui.label(status_text(rule, state.enabled, state.mode, essential));
-                            ui.horizontal(|ui| {
-                                let why = unblockable(k);
-                                for (label, inbound) in [("IN", true), ("OUT", false)] {
-                                    let blocked = rule.is_some_and(|r| {
-                                        (if inbound { r.inbound } else { r.outbound })
-                                            == RuleAction::Block
-                                    });
-                                    let resp = block_switch(
-                                        ui,
-                                        label,
-                                        blocked,
-                                        can_change && why.is_none(),
-                                    );
-                                    let resp = match why {
-                                        Some(w) => resp.on_hover_text(w),
-                                        None => resp.on_hover_text(if blocked {
-                                            format!(
-                                                "Unblock {} connections",
-                                                if inbound { "incoming" } else { "outgoing" }
-                                            )
-                                        } else {
-                                            format!(
-                                                "Block {} connections",
-                                                if inbound { "incoming" } else { "outgoing" }
-                                            )
-                                        }),
-                                    };
-                                    if resp.clicked() {
-                                        let cur_in =
-                                            rule.map(|r| r.inbound).unwrap_or(RuleAction::Default);
-                                        let cur_out =
-                                            rule.map(|r| r.outbound).unwrap_or(RuleAction::Default);
-                                        let flip = |a: RuleAction| {
-                                            if a == RuleAction::Block {
-                                                RuleAction::Default
-                                            } else {
-                                                RuleAction::Block
+                                    ui.end_row();
+                                    for k in &keys {
+                                        let info = info_of(k);
+                                        let rule = rule_of.get(k.as_str()).copied();
+                                        theme::app_chip(ui, k, 26.0);
+                                        ui.vertical(|ui| {
+                                            ui.set_min_width(200.0);
+                                            let sel = self.selected.as_deref() == Some(k.as_str());
+                                            if ui
+                                                .selectable_label(
+                                                    sel,
+                                                    RichText::new(theme::app_name(k))
+                                                        .font(theme::medium(14.0)),
+                                                )
+                                                .on_hover_text(k)
+                                                .clicked()
+                                            {
+                                                select = Some(k.clone());
                                             }
-                                        };
-                                        let (ni, no) = if inbound {
-                                            (flip(cur_in), cur_out)
-                                        } else {
-                                            (cur_in, flip(cur_out))
-                                        };
-                                        if ni == RuleAction::Default
-                                            && no == RuleAction::Default
-                                            && rule.is_some()
-                                        {
-                                            be.send(Request::RemoveRule { app: k.clone() });
-                                        } else {
-                                            be.send(Request::SetRule {
-                                                app: k.clone(),
-                                                inbound: ni,
-                                                outbound: no,
-                                            });
+                                            match info.and_then(|i| i.publisher.clone()) {
+                                                Some(p) => {
+                                                    ui.label(
+                                                        RichText::new(p)
+                                                            .small()
+                                                            .color(theme::TEXT_DIM),
+                                                    );
+                                                }
+                                                None if k != "system" => {
+                                                    ui.label(
+                                                        RichText::new("Unsigned")
+                                                            .small()
+                                                            .color(theme::DANGER),
+                                                    );
+                                                }
+                                                None => {}
+                                            }
+                                        });
+                                        let (bi, bo) = traffic.get(k).copied().unwrap_or((0, 0));
+                                        ui.horizontal(|ui| {
+                                            crate::views::in_out(
+                                                ui,
+                                                &theme::bytes(bi),
+                                                &theme::bytes(bo),
+                                            );
+                                        });
+                                        let remotes =
+                                            conn_count.get(k.as_str()).cloned().unwrap_or_default();
+                                        let r = ui.label(format!("{}", remotes.len()));
+                                        if !remotes.is_empty() {
+                                            r.on_hover_text(remotes.join("\n"));
                                         }
+                                        let essential = k == "system"
+                                            || state.essentials.iter().any(|e| e == k)
+                                            || unblockable(k).is_some();
+                                        ui.label(status_text(
+                                            rule,
+                                            state.enabled,
+                                            state.mode,
+                                            essential,
+                                        ));
+                                        ui.horizontal(|ui| {
+                                            let why = unblockable(k);
+                                            for (label, inbound) in [("IN", true), ("OUT", false)] {
+                                                let blocked = rule.is_some_and(|r| {
+                                                    (if inbound { r.inbound } else { r.outbound })
+                                                        == RuleAction::Block
+                                                });
+                                                let resp = block_switch(
+                                                    ui,
+                                                    label,
+                                                    blocked,
+                                                    can_change && why.is_none(),
+                                                );
+                                                let resp = match why {
+                                                    Some(w) => resp.on_hover_text(w),
+                                                    None => resp.on_hover_text(if blocked {
+                                                        format!(
+                                                            "Unblock {} connections",
+                                                            if inbound {
+                                                                "incoming"
+                                                            } else {
+                                                                "outgoing"
+                                                            }
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "Block {} connections",
+                                                            if inbound {
+                                                                "incoming"
+                                                            } else {
+                                                                "outgoing"
+                                                            }
+                                                        )
+                                                    }),
+                                                };
+                                                if resp.clicked() {
+                                                    let cur_in = rule
+                                                        .map(|r| r.inbound)
+                                                        .unwrap_or(RuleAction::Default);
+                                                    let cur_out = rule
+                                                        .map(|r| r.outbound)
+                                                        .unwrap_or(RuleAction::Default);
+                                                    let flip = |a: RuleAction| {
+                                                        if a == RuleAction::Block {
+                                                            RuleAction::Default
+                                                        } else {
+                                                            RuleAction::Block
+                                                        }
+                                                    };
+                                                    let (ni, no) = if inbound {
+                                                        (flip(cur_in), cur_out)
+                                                    } else {
+                                                        (cur_in, flip(cur_out))
+                                                    };
+                                                    if ni == RuleAction::Default
+                                                        && no == RuleAction::Default
+                                                        && rule.is_some()
+                                                    {
+                                                        be.send(Request::RemoveRule {
+                                                            app: k.clone(),
+                                                        });
+                                                    } else {
+                                                        be.send(Request::SetRule {
+                                                            app: k.clone(),
+                                                            inbound: ni,
+                                                            outbound: no,
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                        });
+                                        ui.end_row();
                                     }
-                                }
-                            });
-                            ui.end_row();
-                        }
-                    });
-            });
+                                });
+                        });
+                },
+            );
+            ui.add_space(10.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(pane_w, avail.y),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    if let Some(k) = self.selected.clone() {
+                        let my_conns: Vec<_> =
+                            conns.iter().filter(|c| c.app == k).cloned().collect();
+                        detail_pane(
+                            ui,
+                            &k,
+                            info_of(&k),
+                            rule_of.get(k.as_str()).copied(),
+                            traffic.get(&k).copied().unwrap_or((0, 0)),
+                            &my_conns,
+                        );
+                    }
+                },
+            );
+        });
+        if let Some(k) = select {
+            self.selected = Some(k);
+        }
 
         self.dialogs(ui, be);
     }
@@ -486,6 +560,128 @@ impl FirewallView {
             }
         }
     }
+}
+
+/// Selected app: identity, rule, traffic and its current connections.
+fn detail_pane(
+    ui: &mut egui::Ui,
+    key: &str,
+    info: Option<&kraxwire_core::ipc::AppInfo>,
+    rule: Option<&Rule>,
+    traffic: (u64, u64),
+    conns: &[kraxwire_core::ipc::Connection],
+) {
+    card(ui, |ui| {
+        ui.set_min_size(Vec2::new(
+            ui.available_width(),
+            ui.available_height() - 20.0,
+        ));
+        ui.horizontal(|ui| {
+            theme::app_chip(ui, key, 40.0);
+            ui.vertical(|ui| {
+                ui.label(RichText::new(theme::app_name(key)).font(theme::heading(18.0)));
+                match info.and_then(|i| i.publisher.clone()) {
+                    Some(p) => {
+                        ui.label(RichText::new(p).small().color(theme::TEXT_DIM));
+                    }
+                    None if key != "system" => {
+                        ui.label(RichText::new("Unsigned").small().color(theme::DANGER));
+                    }
+                    None => {}
+                }
+            });
+        });
+        ui.add_space(6.0);
+        egui::Grid::new("fw-detail")
+            .num_columns(2)
+            .spacing(Vec2::new(10.0, 4.0))
+            .show(ui, |ui| {
+                let row = |ui: &mut egui::Ui, k: &str, v: String| {
+                    ui.label(RichText::new(k).small().color(theme::TEXT_DIM));
+                    ui.add(egui::Label::new(RichText::new(v).small()).wrap());
+                    ui.end_row();
+                };
+                row(ui, "Path", key.to_string());
+                if let Some(i) = info {
+                    if let Some(v) = &i.version {
+                        row(ui, "Version", v.clone());
+                    }
+                    if let Some(h) = &i.sha256 {
+                        row(ui, "SHA-256", format!("{}\u{2026}", &h[..h.len().min(16)]));
+                    }
+                    if i.first_seen > 0 {
+                        row(ui, "First seen", theme::date_time(i.first_seen));
+                    }
+                }
+                row(
+                    ui,
+                    "Traffic (24 h)",
+                    format!(
+                        "\u{2193} {}   \u{2191} {}",
+                        theme::bytes(traffic.0),
+                        theme::bytes(traffic.1)
+                    ),
+                );
+                let rule_text = match rule {
+                    None => "none (mode default)".to_string(),
+                    Some(r) => format!(
+                        "in {:?}, out {:?} \u{00b7} {}{}",
+                        r.inbound,
+                        r.outbound,
+                        match r.origin {
+                            kraxwire_core::rules::Origin::User => "set by you",
+                            kraxwire_core::rules::Origin::Ask => "Ask to connect answer",
+                            kraxwire_core::rules::Origin::AutoKnown => "known before Ask mode",
+                        },
+                        if r.temporary {
+                            " \u{00b7} until the app exits"
+                        } else {
+                            ""
+                        }
+                    ),
+                };
+                row(ui, "Rule", rule_text);
+            });
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(format!("CONNECTIONS ({})", conns.len()))
+                .font(theme::condensed(12.5))
+                .color(theme::TEXT_DIM),
+        );
+        if conns.is_empty() {
+            ui.label(
+                RichText::new("No open connections.")
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("fw-conns")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                egui::Grid::new("fw-conn-grid")
+                    .num_columns(3)
+                    .striped(true)
+                    .spacing(Vec2::new(10.0, 3.0))
+                    .show(ui, |ui| {
+                        for c in conns {
+                            ui.label(
+                                RichText::new(format!("{:?}", c.proto).to_uppercase()).small(),
+                            );
+                            ui.label(
+                                RichText::new(if c.remote.is_empty() {
+                                    format!("listening {}", c.local)
+                                } else {
+                                    c.remote.clone()
+                                })
+                                .small(),
+                            );
+                            ui.label(RichText::new(&c.state).small().color(theme::TEXT_DIM));
+                            ui.end_row();
+                        }
+                    });
+            });
+    });
 }
 
 fn status_text(

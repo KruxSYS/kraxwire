@@ -3,6 +3,7 @@
 #![cfg(windows)]
 
 pub mod etw;
+pub mod icon;
 pub mod monitors;
 pub mod netinfo;
 pub mod pipe;

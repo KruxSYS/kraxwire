@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::aggregate::GraphScale;
 use crate::alerts::{Alert, AlertSettings, Severity};
 use crate::dataplan::DataPlan;
 use crate::retention::Retention;
@@ -32,6 +33,12 @@ pub struct Settings {
     pub data_plan: DataPlan,
     /// Connectivity changes must be stable this long before an alert.
     pub connectivity_debounce_s: u32,
+    /// Scale the graph opens with.
+    pub graph_scale: GraphScale,
+    /// Auto-scale the graph's value axis by default.
+    pub graph_auto_scale: bool,
+    /// Notification popups disappear after this many seconds (0 = stay until closed).
+    pub popup_seconds: u32,
 }
 
 impl Default for Settings {
@@ -47,6 +54,9 @@ impl Default for Settings {
             alerts: AlertSettings::default(),
             data_plan: DataPlan::default(),
             connectivity_debounce_s: 5,
+            graph_scale: GraphScale::Min5,
+            graph_auto_scale: true,
+            popup_seconds: 8,
         }
     }
 }
@@ -117,6 +127,18 @@ mod tests {
         e.observe_connectivity(true);
         let lost = e.observe_connectivity(false).unwrap();
         assert!(!s.notify_alert(&lost, 1_000));
+    }
+
+    #[test]
+    fn settings_from_older_versions_get_new_defaults() {
+        // M8-era settings JSON (no graph/popup fields) still loads.
+        let old = r#"{"speed_units":"Bytes","notifications":false,"connectivity_debounce_s":10}"#;
+        let s: Settings = serde_json::from_str(old).unwrap();
+        assert!(!s.notifications);
+        assert_eq!(s.connectivity_debounce_s, 10);
+        assert_eq!(s.graph_scale, GraphScale::Min5);
+        assert!(s.graph_auto_scale);
+        assert_eq!(s.popup_seconds, 8);
     }
 
     #[test]

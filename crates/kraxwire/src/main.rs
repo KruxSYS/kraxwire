@@ -1,19 +1,32 @@
 //! Kraxwire GUI: Graph, Usage, Firewall and Alerts over the Kraxwire service, or over the
 //! in-process demo backend.
 //!
-//! `kraxwire.exe [--demo] [--renderer glow|wgpu] [--tab graph|usage|firewall|alerts]
-//! [--size WxH]` (renderer default glow; env KRAXWIRE_RENDERER)
+//! `kraxwire.exe [--demo] [--minimized] [--renderer glow|wgpu]
+//! [--tab graph|usage|firewall|alerts|settings] [--size WxH]`
+//! (renderer default glow; env KRAXWIRE_RENDERER). On Windows the window closes to the tray.
+//! Demo-only options: `--read-only` (behave like a non-elevated View connection) and
+//! `--snoozed` (start with alerts snoozed). `KRAXWIRE_DEBUG_TRAY=1` logs tray events to
+//! `%TEMP%\kraxwire-tray.log`.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod autostart;
 mod backend;
 mod demo;
+mod icons;
+mod notify;
+mod popups;
 mod theme;
+mod tray;
 mod views;
 
 use backend::{Backend, Conn, Tab};
-use eframe::egui::{self, Align, Color32, Layout, Pos2, RichText, Sense, Shape, Stroke, Vec2};
-use kraxwire_core::ipc::FirewallMode;
+use eframe::egui::{
+    self, Align, Color32, Layout, Pos2, RichText, Sense, Shape, Stroke, Vec2, ViewportCommand,
+};
+use kraxwire_core::ipc::{FirewallMode, Request};
+use popups::{PopupAction, Popups};
+use tray::{Tray, TrayAction, TrayView};
 
 struct KraxApp {
     backend: Backend,
@@ -24,10 +37,27 @@ struct KraxApp {
     usage: views::usage::UsageView,
     firewall: views::firewall::FirewallView,
     alerts: views::alerts::AlertsView,
+    settings: views::settings::SettingsView,
+    tray: Option<Tray>,
+    popups: Popups,
+    /// The main window is hidden in the tray.
+    hidden: bool,
+    /// Hide on the first frame (`--minimized`).
+    start_hidden: bool,
+    /// Exit was chosen: let the close through.
+    quitting: bool,
+    /// Graph scale/auto-scale defaults from the settings were applied.
+    graph_defaults_applied: bool,
 }
 
 impl KraxApp {
-    fn new(cc: &eframe::CreationContext<'_>, demo: bool, renderer: &str, tab: Tab) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        demo: bool,
+        renderer: &str,
+        tab: Tab,
+        start_hidden: bool,
+    ) -> Self {
         theme::apply(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         let backend = Backend::start(demo, move || ctx.request_repaint());
@@ -49,6 +79,105 @@ impl KraxApp {
             usage: Default::default(),
             firewall: views::firewall::FirewallView::new(),
             alerts: Default::default(),
+            settings: Default::default(),
+            tray: Tray::new(&cc.egui_ctx),
+            popups: Popups::default(),
+            hidden: false,
+            start_hidden,
+            quitting: false,
+            graph_defaults_applied: false,
+        }
+    }
+
+    fn go(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.backend.set_wants(|w| w.tab = tab);
+    }
+
+    fn show_window(&mut self, ctx: &egui::Context) {
+        self.hidden = false;
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+
+    fn hide_window(&mut self, ctx: &egui::Context) {
+        self.hidden = true;
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+    }
+
+    fn tray_view(&self) -> TrayView {
+        let m = self.backend.model();
+        let (enabled, mode) = m
+            .status
+            .as_ref()
+            .map(|s| (s.firewall_enabled, s.mode))
+            .unwrap_or((true, FirewallMode::ClickToBlock));
+        let snoozed = m
+            .settings
+            .as_ref()
+            .and_then(|s| s.snooze_until)
+            .is_some_and(|u| u > backend::now_s());
+        let paused = m.settings.as_ref().is_some_and(|s| s.incognito);
+        let mode_name = match mode {
+            FirewallMode::ClickToBlock => "Click to Block",
+            FirewallMode::AskToConnect => "Ask to Connect",
+            FirewallMode::BlockAll => "Block All",
+        };
+        let mut tooltip = format!(
+            "Kraxwire \u{2013} firewall {}",
+            if enabled { mode_name } else { "off" }
+        );
+        if m.unread > 0 {
+            tooltip.push_str(&format!(" \u{2013} {} unread alerts", m.unread));
+        }
+        if snoozed {
+            tooltip.push_str(" \u{2013} snoozed");
+        }
+        if paused {
+            tooltip.push_str(" \u{2013} recording paused");
+        }
+        TrayView {
+            state: tray::tray_state(enabled, mode, m.unread),
+            enabled,
+            mode,
+            paused,
+            snoozed,
+            can_change: m.can_change,
+            tooltip,
+        }
+    }
+
+    fn tray_action(&mut self, ctx: &egui::Context, a: TrayAction) {
+        match a {
+            TrayAction::ToggleWindow => {
+                if self.hidden {
+                    self.show_window(ctx)
+                } else {
+                    self.hide_window(ctx)
+                }
+            }
+            TrayAction::ShowWindow => self.show_window(ctx),
+            TrayAction::Firewall(on) => self.backend.send(Request::SetFirewallEnabled { on }),
+            TrayAction::Mode(mode) => {
+                // Same as the firewall page's "Use current firewall rules".
+                self.backend.send(Request::SetMode {
+                    mode,
+                    keep_rules: true,
+                })
+            }
+            TrayAction::Snooze(secs) => self.backend.send(Request::SetSnooze {
+                until: secs.map(|s| backend::now_s() + s),
+            }),
+            TrayAction::PauseRecording(on) => self.backend.send(Request::SetIncognito { on }),
+            TrayAction::Settings => {
+                self.go(Tab::Settings);
+                self.show_window(ctx);
+            }
+            TrayAction::Exit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
         }
     }
 
@@ -97,6 +226,22 @@ impl KraxApp {
                     );
                 }
                 p.line_segment([Pos2::new(x(0.0), y(0.95)), Pos2::new(x(1.0), y(0.95))], s);
+            }
+            Tab::Settings => {
+                let c0 = Pos2::new(x(0.5), y(0.5));
+                for i in 0..8 {
+                    let a = i as f32 * std::f32::consts::TAU / 8.0;
+                    let (dx, dy) = (a.cos(), a.sin());
+                    p.line_segment(
+                        [
+                            Pos2::new(c0.x + dx * r.width() * 0.30, c0.y + dy * r.height() * 0.30),
+                            Pos2::new(c0.x + dx * r.width() * 0.48, c0.y + dy * r.height() * 0.48),
+                        ],
+                        Stroke::new(2.2, c),
+                    );
+                }
+                p.circle_stroke(c0, r.width() * 0.30, s);
+                p.circle_filled(c0, r.width() * 0.11, c);
             }
             Tab::Alerts => {
                 let c0 = Pos2::new(x(0.5), y(0.45));
@@ -182,7 +327,34 @@ impl KraxApp {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(12.0);
+                ui.add_space(8.0);
+                // settings gear
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(40.0, 48.0), Sense::click());
+                let on = self.tab == Tab::Settings;
+                if on {
+                    ui.painter().rect_filled(rect, 0, theme::BG);
+                    ui.painter().line_segment(
+                        [rect.left_bottom(), rect.right_bottom()],
+                        Stroke::new(3.0, theme::ACCENT),
+                    );
+                }
+                let c = if on {
+                    theme::ACCENT
+                } else if resp.hovered() {
+                    theme::TEXT
+                } else {
+                    theme::TEXT_DIM
+                };
+                Self::tab_icon(
+                    ui,
+                    Tab::Settings,
+                    egui::Rect::from_center_size(rect.center(), Vec2::splat(18.0)),
+                    c,
+                );
+                if resp.on_hover_text("Settings").clicked() {
+                    self.go(Tab::Settings);
+                }
+                ui.add_space(8.0);
                 let (txt, col) = match (&conn, &status) {
                     (Some(Conn::Connected) | Some(Conn::Demo), Some(s)) => {
                         let mode = match s.mode {
@@ -240,7 +412,7 @@ impl KraxApp {
             let m = self.backend.model();
             (m.can_change, m.forbidden, m.error.clone(), m.conn.clone())
         };
-        let connected = matches!(conn, Some(Conn::Connected));
+        let connected = matches!(conn, Some(Conn::Connected) | Some(Conn::Demo));
         if connected && (!can_change || forbidden) {
             egui::Frame::new().fill(theme::WARN_BG).inner_margin(6.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -359,7 +531,66 @@ fn fmt_uptime(s: u64) -> String {
 }
 
 impl eframe::App for KraxApp {
+    /// Runs every frame, and alone while the window is hidden: tray and close-to-tray.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let actions = self.tray.as_mut().map(|t| t.poll()).unwrap_or_default();
+        for a in actions {
+            self.tray_action(ctx, a);
+        }
+        let view = self.tray_view();
+        if let Some(t) = self.tray.as_mut() {
+            t.update(&view);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.tray.is_some() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.hide_window(ctx);
+        }
+        // Keep ticking while hidden (new events → popups).
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if self.start_hidden {
+            self.start_hidden = false;
+            if self.tray.is_some() {
+                self.hide_window(&ctx);
+            }
+        }
+        if !self.graph_defaults_applied {
+            let defaults = self
+                .backend
+                .model()
+                .settings
+                .as_ref()
+                .map(|s| (s.graph_scale, s.graph_auto_scale));
+            if let Some((scale, auto)) = defaults {
+                self.graph_defaults_applied = true;
+                self.graph.auto_scale = auto;
+                self.backend.set_wants(|w| w.scale = scale);
+            }
+        }
+        // Popups (alert toasts, Ask prompt) work with the main window hidden too.
+        for a in self.popups.show(&ctx, &self.backend) {
+            match a {
+                PopupAction::OpenAlerts => {
+                    self.go(Tab::Alerts);
+                    self.show_window(&ctx);
+                }
+                PopupAction::Elevate => {
+                    if backend::relaunch_elevated().is_ok() {
+                        self.quitting = true;
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                }
+            }
+        }
+        if self.hidden {
+            if !self.popups.any_visible(&self.backend) {
+                popups::keepalive(&ctx);
+            }
+            return;
+        }
         // The live graph scrolls every second; repaint at least that often.
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(500));
@@ -380,6 +611,7 @@ impl eframe::App for KraxApp {
                     Tab::Usage => self.usage.ui(ui, &be),
                     Tab::Firewall => self.firewall.ui(ui, &be),
                     Tab::Alerts => self.alerts.ui(ui, &be),
+                    Tab::Settings => self.settings.ui(ui, &be),
                 }
             });
         });
@@ -393,10 +625,17 @@ impl eframe::App for KraxApp {
     }
 }
 
-fn run(demo: bool, renderer: eframe::Renderer, tab: Tab, size: [f32; 2]) -> eframe::Result {
+fn run(
+    demo: bool,
+    renderer: eframe::Renderer,
+    tab: Tab,
+    size: [f32; 2],
+    start_hidden: bool,
+) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(if demo { "Kraxwire (demo)" } else { "Kraxwire" })
+            .with_icon(icons::window_icon())
             .with_inner_size(size)
             .with_min_inner_size([900.0, 560.0]),
         renderer,
@@ -406,7 +645,7 @@ fn run(demo: bool, renderer: eframe::Renderer, tab: Tab, size: [f32; 2]) -> efra
     eframe::run_native(
         "Kraxwire",
         options,
-        Box::new(move |cc| Ok(Box::new(KraxApp::new(cc, demo, &name, tab)))),
+        Box::new(move |cc| Ok(Box::new(KraxApp::new(cc, demo, &name, tab, start_hidden)))),
     )
 }
 
@@ -423,8 +662,10 @@ fn main() {
         Some("usage") => Tab::Usage,
         Some("firewall") => Tab::Firewall,
         Some("alerts") => Tab::Alerts,
+        Some("settings") => Tab::Settings,
         _ => Tab::Graph,
     };
+    let start_hidden = args.iter().any(|a| a == "--minimized");
     let size = arg_value(&args, "--size")
         .and_then(|s| {
             let (w, h) = s.split_once('x')?;
@@ -438,7 +679,7 @@ fn main() {
         Some("wgpu") => eframe::Renderer::Wgpu,
         _ => eframe::Renderer::Glow,
     };
-    if let Err(e) = run(demo, first, tab, size) {
+    if let Err(e) = run(demo, first, tab, size, start_hidden) {
         // Fall back to the other renderer when the graphics context cannot be created.
         let second = if first == eframe::Renderer::Wgpu {
             eframe::Renderer::Glow
@@ -446,7 +687,7 @@ fn main() {
             eframe::Renderer::Wgpu
         };
         eprintln!("renderer {first:?} failed ({e}); retrying with {second:?}");
-        if let Err(e) = run(demo, second, tab, size) {
+        if let Err(e) = run(demo, second, tab, size, start_hidden) {
             eprintln!("could not start the GUI: {e}");
             std::process::exit(1);
         }
