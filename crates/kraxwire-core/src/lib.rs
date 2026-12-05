@@ -7,6 +7,7 @@
 pub mod aggregate;
 pub mod alerts;
 pub mod ask;
+pub mod capture;
 pub mod clock;
 pub mod dataplan;
 pub mod db;

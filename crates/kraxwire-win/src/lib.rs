@@ -2,5 +2,8 @@
 //! workspace still builds (and the core tests run) on Linux.
 #![cfg(windows)]
 
+pub mod etw;
+pub mod netinfo;
 pub mod pipe;
+pub mod procinfo;
 pub mod security;

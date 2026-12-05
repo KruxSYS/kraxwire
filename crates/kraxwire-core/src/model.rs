@@ -123,6 +123,26 @@ pub struct LiveSample {
     pub per_app: Vec<(String, u64, u64)>,
 }
 
+/// A PID resolved to an executable (capture layer → [`crate::capture::ProcCache`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedProc {
+    /// Canonical app key.
+    pub app: String,
+    /// Display name (file name).
+    pub name: String,
+    /// Process creation time (Unix seconds); detects PID reuse.
+    pub start_time: i64,
+}
+
+/// A DNS answer from the DNS-Client ETW provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsAnswer {
+    /// Queried name.
+    pub name: String,
+    /// Addresses returned.
+    pub ips: Vec<std::net::IpAddr>,
+}
+
 /// One live connection (from the TCP/UDP tables).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Connection {

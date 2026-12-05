@@ -3,7 +3,7 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::{FromRawHandle, RawHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE};
@@ -13,7 +13,7 @@ use windows::Win32::Security::Authorization::{
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PeekNamedPipe, WaitNamedPipeW,
     PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
     PIPE_WAIT,
 };
@@ -149,4 +149,33 @@ pub fn connect(name: &str) -> io::Result<File> {
         }
     }
     Err(io::Error::from_raw_os_error(ERROR_PIPE_BUSY.0 as i32))
+}
+
+/// Peek at the pipe without consuming anything: `(bytes available, first 4 bytes)`.
+///
+/// The service must not keep a blocking `ReadFile` pending between frames: a synchronous
+/// (non-overlapped) pipe handle serialises I/O on the file object, so a waiting read makes the
+/// session's event-writer thread block in `WriteFile` and both sides deadlock.
+pub fn peek(h: &File) -> io::Result<(u32, [u8; 4])> {
+    let mut buf = [0u8; 4];
+    let mut read = 0u32;
+    let mut avail = 0u32;
+    unsafe {
+        PeekNamedPipe(
+            HANDLE(h.as_raw_handle()),
+            Some(buf.as_mut_ptr() as *mut _),
+            buf.len() as u32,
+            Some(&mut read),
+            Some(&mut avail),
+            None,
+        )
+    }
+    .map_err(win_to_io)?;
+    Ok((avail, buf))
+}
+
+/// True when the error means the other end of the pipe has gone away.
+pub fn is_disconnected(e: &io::Error) -> bool {
+    // ERROR_BROKEN_PIPE / ERROR_PIPE_NOT_CONNECTED / ERROR_NO_DATA
+    matches!(e.raw_os_error(), Some(109 | 233 | 232))
 }

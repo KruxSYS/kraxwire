@@ -313,6 +313,20 @@ pub enum Event {
     ServiceStopping,
 }
 
+impl Event {
+    /// Topic a subscription must include to receive this event (`None` = always delivered).
+    pub fn topic(&self) -> Option<Topic> {
+        match self {
+            Event::Live(_) => Some(Topic::Live),
+            Event::AlertRaised { .. } => Some(Topic::Alerts),
+            Event::AskRequested { .. } | Event::AskResolved { .. } => Some(Topic::Ask),
+            Event::FirewallChanged { .. } => Some(Topic::Firewall),
+            Event::AppSeen { .. } => Some(Topic::Apps),
+            Event::ServiceStopping => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClientMsg {
     pub id: u64,
@@ -537,6 +551,20 @@ impl<S: Read + Write> Client<S> {
                 Ok(c)
             }
             other => Err(ClientError::Unexpected(format!("{other:?}"))),
+        }
+    }
+
+    /// Next pushed event (blocks). Used by `kraxctl live`.
+    pub fn recv_event(&mut self) -> Result<Event, ClientError> {
+        if !self.pending_events.is_empty() {
+            return Ok(self.pending_events.remove(0));
+        }
+        match read_frame::<_, ServerMsg>(&mut self.stream)? {
+            None => Err(ClientError::Closed),
+            Some(ServerMsg::Event { ev }) => Ok(ev),
+            Some(ServerMsg::Response { id, .. }) => Err(ClientError::Unexpected(format!(
+                "response id {id} while waiting for an event"
+            ))),
         }
     }
 
@@ -887,6 +915,18 @@ mod tests {
             let back: ServerMsg = read_frame(&mut Cursor::new(buf)).unwrap().unwrap();
             assert_eq!(back, m);
         }
+    }
+
+    #[test]
+    fn events_map_to_their_subscription_topics() {
+        let evs = all_events();
+        let topics: Vec<_> = evs.iter().map(|e| e.topic()).collect();
+        assert!(topics.contains(&Some(Topic::Live)));
+        assert!(topics.contains(&Some(Topic::Alerts)));
+        assert!(topics.contains(&Some(Topic::Ask)));
+        assert!(topics.contains(&Some(Topic::Firewall)));
+        assert!(topics.contains(&Some(Topic::Apps)));
+        assert!(topics.contains(&None));
     }
 
     #[test]
