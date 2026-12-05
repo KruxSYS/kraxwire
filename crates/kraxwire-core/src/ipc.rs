@@ -46,29 +46,13 @@ impl PipeKind {
     }
 }
 
-/// Firewall modes found in GlassWire (analysis.md §5b).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FirewallMode {
-    ClickToBlock,
-    AskToConnect,
-    BlockAll,
-}
-
-/// Rule action for one direction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RuleAction {
-    Default,
-    Allow,
-    Block,
-}
-
-/// Answer to an Ask-to-connect prompt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AskDecision {
-    Allow,
-    Block,
-    AskLater,
-}
+pub use crate::aggregate::{DirFilter, GraphFilter, GraphPoint, GraphScale, UsageEntry, UsageGroup, UsageQuery, UsageResult};
+pub use crate::alerts::{Alert, AlertKind, AlertQuery, AlertSel, AlertSettings, Severity};
+pub use crate::ask::{AskDecision, AskRequest};
+pub use crate::model::{AppInfo, Connection, Direction, LiveSample};
+pub use crate::netclass::NetFilter;
+pub use crate::rules::{FirewallMode, FirewallState, Origin, Rule, RuleAction};
+pub use crate::settings::Settings;
 
 /// Event topics a client can subscribe to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,31 +64,6 @@ pub enum Topic {
     Apps,
 }
 
-/// Graph time scales. The first four are GlassWire's; `Month` is a Kraxwire extension.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum GraphScale {
-    Min5,
-    Hours3,
-    Hours24,
-    Week,
-    Month,
-}
-
-/// Grouping of the usage view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum UsageGroup {
-    App,
-    Host,
-    TrafficType,
-}
-
-/// Selection of alerts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AlertSel {
-    All,
-    Ids(Vec<i64>),
-}
-
 /// Client → service request. `t` is the tag in JSON.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t")]
@@ -114,12 +73,14 @@ pub enum Request {
     // --- read-only ---
     GetStatus,
     Subscribe { topics: Vec<Topic> },
-    GetGraph { scale: GraphScale, app: Option<String>, host: Option<String>, traffic_type: Option<String>, end: Option<i64> },
-    GetUsage { from: i64, to: i64, group: UsageGroup },
+    GetGraph { scale: GraphScale, filter: GraphFilter, end: Option<i64> },
+    GetUsage { query: UsageQuery },
     GetApps { include_inactive: bool },
     GetConnections { app: Option<String> },
     GetRules,
-    GetAlerts { offset: u32, limit: u32 },
+    GetAlerts { query: AlertQuery },
+    /// Adapter totals (GetIfTable2 deltas) for `[from, to)`: the ±10 % reference.
+    GetAdapterTotals { from: i64, to: i64 },
     GetSettings,
     GetAskQueue,
     /// Read/unread bookkeeping is not security relevant and is allowed on the view pipe.
@@ -132,7 +93,7 @@ pub enum Request {
     ResetFirewall,
     AnswerAsk { ask_id: u64, decision: AskDecision, remember: bool },
     DeleteAlerts { sel: AlertSel },
-    SetSettings { settings: serde_json::Value },
+    SetSettings { settings: Settings },
     ClearHistory { before: i64 },
     SetSnooze { until: Option<i64> },
     SetIncognito { on: bool },
@@ -154,7 +115,8 @@ impl Request {
         use Request::*;
         match self {
             Hello { .. } | GetStatus | Subscribe { .. } | GetGraph { .. } | GetUsage { .. } | GetApps { .. }
-            | GetConnections { .. } | GetRules | GetAlerts { .. } | GetSettings | GetAskQueue | MarkAlerts { .. } => false,
+            | GetConnections { .. } | GetRules | GetAlerts { .. } | GetAdapterTotals { .. } | GetSettings | GetAskQueue
+            | MarkAlerts { .. } => false,
             SetMode { .. } | SetFirewallEnabled { .. } | SetRule { .. } | RemoveRule { .. } | ResetFirewall
             | AnswerAsk { .. } | DeleteAlerts { .. } | SetSettings { .. } | ClearHistory { .. } | SetSnooze { .. }
             | SetIncognito { .. } | SetEssentials { .. } => true,
@@ -181,7 +143,17 @@ pub enum Response {
     Welcome { proto: u32, service_version: String, pipe_kind: PipeKind },
     Status(Status),
     Ok,
-    Json { value: serde_json::Value },
+    Graph { points: Vec<GraphPoint> },
+    Usage(UsageResult),
+    Apps { apps: Vec<AppInfo> },
+    Connections { connections: Vec<Connection> },
+    Rules { state: FirewallState, rules: Vec<Rule> },
+    Alerts { alerts: Vec<Alert>, unread: u64 },
+    AdapterTotals { bytes_in: u64, bytes_out: u64 },
+    Settings(Settings),
+    AskQueue { pending: Vec<AskRequest> },
+    /// Result of a change: rules created as a side effect (e.g. auto_known permits).
+    Changed { created: Vec<Rule> },
 }
 
 /// Error codes.
@@ -211,12 +183,22 @@ impl IpcError {
     }
 }
 
-/// Pushed events (subscriptions). Filled in by later milestones.
+/// Pushed events (subscriptions).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t")]
 pub enum Event {
-    LiveSample { ts: i64, total_in: u64, total_out: u64, per_app: Vec<(String, u64, u64)> },
+    /// 1 Hz live traffic (topic Live).
+    Live(LiveSample),
+    /// A new alert was stored (topic Alerts).
+    AlertRaised { alert: Alert },
+    /// A new Ask-to-connect prompt (topic Ask).
+    AskRequested { request: AskRequest },
+    /// A prompt was answered (by any GUI) or withdrawn (topic Ask).
+    AskResolved { ask_id: u64, decision: Option<AskDecision> },
+    /// Firewall switch, mode or rules changed (topic Firewall).
     FirewallChanged { enabled: bool, mode: FirewallMode },
+    /// An app was seen for the first time or its info changed (topic Apps).
+    AppSeen { app: AppInfo },
     ServiceStopping,
 }
 

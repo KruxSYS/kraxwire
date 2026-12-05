@@ -1,0 +1,150 @@
+//! Shared data model.
+
+use serde::{Deserialize, Serialize};
+
+/// Traffic direction relative to this PC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Direction {
+    In,
+    Out,
+}
+
+/// Transport protocol (stored as an integer in the DB).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Proto {
+    Tcp,
+    Udp,
+    Other,
+}
+
+impl Proto {
+    pub fn to_i64(self) -> i64 {
+        match self {
+            Proto::Tcp => 6,
+            Proto::Udp => 17,
+            Proto::Other => 0,
+        }
+    }
+    pub fn from_i64(v: i64) -> Proto {
+        match v {
+            6 => Proto::Tcp,
+            17 => Proto::Udp,
+            _ => Proto::Other,
+        }
+    }
+}
+
+/// Pseudo application key for kernel traffic (PID 4).
+pub const SYSTEM_APP: &str = "system";
+
+/// Canonical application key: the full image path, lower-cased, with forward slashes turned
+/// into backslashes. `System` (PID 4) maps to [`SYSTEM_APP`].
+pub fn app_key(path: &str) -> String {
+    let p = path.trim();
+    if p.eq_ignore_ascii_case("system") {
+        return SYSTEM_APP.to_string();
+    }
+    p.replace('/', "\\").to_lowercase()
+}
+
+/// File name part of an app key (`c:\x\curl.exe` → `curl.exe`).
+pub fn app_file_name(key: &str) -> &str {
+    key.rsplit(['\\', '/']).next().unwrap_or(key)
+}
+
+/// What Kraxwire knows about an executable.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AppInfo {
+    /// Canonical key ([`app_key`]).
+    pub path: String,
+    /// Display name (FileDescription, else file name).
+    pub name: String,
+    /// Signer subject CN; `None` when unsigned.
+    pub publisher: Option<String>,
+    pub version: Option<String>,
+    pub sha256: Option<String>,
+    pub size: Option<u64>,
+    pub mtime: Option<i64>,
+    pub first_seen: i64,
+    pub last_seen: i64,
+}
+
+impl AppInfo {
+    pub fn signed(&self) -> bool {
+        self.publisher.is_some()
+    }
+}
+
+/// Aggregation key of a traffic row.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RowKey {
+    /// App key.
+    pub app: String,
+    /// Remote IP address as text.
+    pub host: String,
+    pub proto: Proto,
+    /// Remote port.
+    pub rport: u16,
+}
+
+impl RowKey {
+    pub fn new(app: &str, host: &str, proto: Proto, rport: u16) -> RowKey {
+        RowKey { app: app.to_string(), host: host.to_string(), proto, rport }
+    }
+}
+
+/// Bytes for one key in one time bucket (`ts` = bucket start, Unix seconds UTC).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Row {
+    pub ts: i64,
+    pub key: RowKey,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+}
+
+impl Row {
+    pub fn total(&self) -> u64 {
+        self.bytes_in + self.bytes_out
+    }
+}
+
+/// Per-second live sample pushed to GUIs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveSample {
+    pub ts: i64,
+    pub total_in: u64,
+    pub total_out: u64,
+    /// (app, in, out) sorted by total descending.
+    pub per_app: Vec<(String, u64, u64)>,
+}
+
+/// One live connection (from the TCP/UDP tables).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Connection {
+    pub app: String,
+    pub pid: u32,
+    pub proto: Proto,
+    pub local: String,
+    pub remote: String,
+    pub state: String,
+    pub direction: Option<Direction>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn app_keys_are_canonical() {
+        assert_eq!(app_key(r"C:\Windows\System32\curl.EXE"), r"c:\windows\system32\curl.exe");
+        assert_eq!(app_key("C:/Tools/a.exe"), r"c:\tools\a.exe");
+        assert_eq!(app_key("System"), SYSTEM_APP);
+        assert_eq!(app_file_name(r"c:\windows\system32\curl.exe"), "curl.exe");
+        assert_eq!(app_file_name("system"), "system");
+    }
+    #[test]
+    fn proto_round_trip() {
+        for p in [Proto::Tcp, Proto::Udp, Proto::Other] {
+            assert_eq!(Proto::from_i64(p.to_i64()), p);
+        }
+    }
+}

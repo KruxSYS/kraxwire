@@ -1,0 +1,666 @@
+//! Firewall rules engine (F1–F13, M1–M13).
+//!
+//! The DB holds per-app [`Rule`]s and the [`FirewallState`]; [`RulesEngine::desired_filters`]
+//! turns them into the exact WFP filter set for the current mode (plan.md §4), and [`diff`]
+//! computes the minimal change against what is installed. Filter keys are deterministic
+//! UUIDv5 values, so reconciliation is idempotent.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::clock::SharedClock;
+use crate::model::{app_file_name, app_key, Direction, SYSTEM_APP};
+
+/// WFP provider key of Kraxwire.
+pub const PROVIDER_KEY: Uuid = Uuid::from_u128(0x3F06_7226_EB38_445C_B77B_865A_AA53_47D7);
+/// WFP sublayer key of Kraxwire.
+pub const SUBLAYER_KEY: Uuid = Uuid::from_u128(0x4EE6_9159_2C21_4FAB_B156_307E_A01E_02E0);
+/// UUIDv5 namespace for filter keys.
+pub const FILTER_NAMESPACE: Uuid = Uuid::from_u128(0x289D_93A9_7C7A_464D_AF88_BBCB_62F4_816A);
+
+/// Firewall modes found in GlassWire (analysis.md §5b). "Off" is `FirewallState::enabled = false`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FirewallMode {
+    ClickToBlock,
+    AskToConnect,
+    BlockAll,
+}
+
+/// Rule action for one direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RuleAction {
+    Default,
+    Allow,
+    Block,
+}
+
+/// Who created a rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Origin {
+    User,
+    Ask,
+    /// Created when entering Ask to connect for an app that was already known.
+    AutoKnown,
+}
+
+impl Origin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Origin::User => "user",
+            Origin::Ask => "ask",
+            Origin::AutoKnown => "auto_known",
+        }
+    }
+    pub fn parse(s: &str) -> Origin {
+        match s {
+            "ask" => Origin::Ask,
+            "auto_known" => Origin::AutoKnown,
+            _ => Origin::User,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rule {
+    /// App key.
+    pub app: String,
+    pub inbound: RuleAction,
+    pub outbound: RuleAction,
+    pub origin: Origin,
+    pub created: i64,
+    /// Expiry (Unix seconds); `None` = permanent.
+    pub expires: Option<i64>,
+    /// Temporary Ask answer: also ends when the app exits.
+    pub temporary: bool,
+}
+
+impl Rule {
+    pub fn action(&self, d: Direction) -> RuleAction {
+        match d {
+            Direction::In => self.inbound,
+            Direction::Out => self.outbound,
+        }
+    }
+    pub fn active(&self, now: i64) -> bool {
+        self.expires.is_none_or(|e| e > now)
+    }
+}
+
+/// Persisted firewall switch, mode and essentials list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirewallState {
+    pub enabled: bool,
+    pub mode: FirewallMode,
+    /// App keys always permitted in Ask to connect and Block all (default: System + svchost).
+    pub essentials: Vec<String>,
+}
+
+/// Default essentials (amendment b): keeps DNS, DHCP and NLA working. `%systemroot%` is
+/// expanded by the service.
+pub fn default_essentials() -> Vec<String> {
+    vec![SYSTEM_APP.to_string(), r"%systemroot%\system32\svchost.exe".to_string()]
+}
+
+impl Default for FirewallState {
+    fn default() -> Self {
+        FirewallState { enabled: true, mode: FirewallMode::ClickToBlock, essentials: default_essentials() }
+    }
+}
+
+/// WFP layers used by Kraxwire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Layer {
+    ConnectV4,
+    ConnectV6,
+    RecvAcceptV4,
+    RecvAcceptV6,
+}
+
+impl Layer {
+    pub const ALL: [Layer; 4] = [Layer::ConnectV4, Layer::ConnectV6, Layer::RecvAcceptV4, Layer::RecvAcceptV6];
+    pub fn for_dir(d: Direction) -> [Layer; 2] {
+        match d {
+            Direction::Out => [Layer::ConnectV4, Layer::ConnectV6],
+            Direction::In => [Layer::RecvAcceptV4, Layer::RecvAcceptV6],
+        }
+    }
+    pub fn direction(self) -> Direction {
+        match self {
+            Layer::ConnectV4 | Layer::ConnectV6 => Direction::Out,
+            Layer::RecvAcceptV4 | Layer::RecvAcceptV6 => Direction::In,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum FilterAction {
+    Permit,
+    Block,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum FilterKind {
+    LoopbackPermit,
+    EssentialPermit,
+    BlockAllCatchAll,
+    AppBlock,
+    AppPermit,
+    AskCatchAll,
+}
+
+impl FilterKind {
+    /// Weight inside the Kraxwire sublayer (plan.md §4).
+    pub fn weight(self) -> u8 {
+        match self {
+            FilterKind::LoopbackPermit => 15,
+            FilterKind::EssentialPermit => 14,
+            FilterKind::BlockAllCatchAll => 13,
+            FilterKind::AppBlock => 10,
+            FilterKind::AppPermit => 9,
+            FilterKind::AskCatchAll => 1,
+        }
+    }
+    pub fn action(self) -> FilterAction {
+        match self {
+            FilterKind::LoopbackPermit | FilterKind::EssentialPermit | FilterKind::AppPermit => FilterAction::Permit,
+            FilterKind::BlockAllCatchAll | FilterKind::AppBlock | FilterKind::AskCatchAll => FilterAction::Block,
+        }
+    }
+}
+
+/// One WFP filter Kraxwire wants installed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct FilterSpec {
+    pub key: Uuid,
+    pub kind: FilterKind,
+    pub layer: Layer,
+    /// App key for app-specific filters.
+    pub app: Option<String>,
+    pub weight: u8,
+    pub action: FilterAction,
+}
+
+impl FilterSpec {
+    pub fn new(kind: FilterKind, layer: Layer, app: Option<&str>) -> FilterSpec {
+        let name = format!("{kind:?}|{}|{layer:?}", app.unwrap_or(""));
+        FilterSpec {
+            key: Uuid::new_v5(&FILTER_NAMESPACE, name.as_bytes()),
+            kind,
+            layer,
+            app: app.map(str::to_owned),
+            weight: kind.weight(),
+            action: kind.action(),
+        }
+    }
+}
+
+/// Minimal change from the installed set to the desired set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FilterDiff {
+    pub add: Vec<FilterSpec>,
+    pub remove: Vec<Uuid>,
+}
+
+impl FilterDiff {
+    pub fn is_empty(&self) -> bool {
+        self.add.is_empty() && self.remove.is_empty()
+    }
+}
+
+/// Compare installed filter keys with the desired specs.
+pub fn diff(installed: &BTreeSet<Uuid>, desired: &[FilterSpec]) -> FilterDiff {
+    let want: BTreeSet<Uuid> = desired.iter().map(|f| f.key).collect();
+    FilterDiff {
+        add: desired.iter().filter(|f| !installed.contains(&f.key)).cloned().collect(),
+        remove: installed.iter().filter(|k| !want.contains(k)).copied().collect(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RuleError {
+    #[error("{0}")]
+    Unblockable(String),
+    #[error("no rule for {0}")]
+    NoRule(String),
+}
+
+/// Result of a mode change.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModeChange {
+    /// Rules created by the transition (auto_known permits when entering Ask to connect).
+    pub created: Vec<Rule>,
+}
+
+pub struct RulesEngine {
+    clock: SharedClock,
+    state: FirewallState,
+    rules: BTreeMap<String, Rule>,
+    /// Kraxwire's own executables (never blocked, always permitted).
+    self_paths: Vec<String>,
+}
+
+impl RulesEngine {
+    pub fn new(clock: SharedClock, state: FirewallState, rules: Vec<Rule>, self_paths: Vec<String>) -> RulesEngine {
+        let rules = rules.into_iter().map(|r| (r.app.clone(), r)).collect();
+        let self_paths = self_paths.iter().map(|p| app_key(p)).collect();
+        let mut e = RulesEngine { clock, state, rules, self_paths };
+        e.state.essentials = e.state.essentials.iter().map(|p| app_key(p)).collect();
+        e
+    }
+
+    pub fn state(&self) -> &FirewallState {
+        &self.state
+    }
+
+    pub fn rules(&self) -> impl Iterator<Item = &Rule> {
+        self.rules.values()
+    }
+
+    pub fn rule(&self, app: &str) -> Option<&Rule> {
+        self.rules.get(&app_key(app))
+    }
+
+    /// Reason an app can't be blocked (GlassWire's wording), if any.
+    pub fn unblockable(&self, app: &str) -> Option<String> {
+        let k = app_key(app);
+        if k == SYSTEM_APP {
+            Some("System can't be blocked.".into())
+        } else if app_file_name(&k) == "msmpeng.exe" {
+            Some("Antimalware Service Executable can't be blocked.".into())
+        } else if self.self_paths.contains(&k) {
+            Some("Kraxwire can't be blocked.".into())
+        } else {
+            None
+        }
+    }
+
+    pub fn set_enabled(&mut self, on: bool) {
+        self.state.enabled = on;
+    }
+
+    pub fn set_essentials(&mut self, paths: &[String]) {
+        self.state.essentials = paths.iter().map(|p| app_key(p)).collect();
+    }
+
+    /// Switch mode. Entering Ask to connect turns every already-known app without a rule into
+    /// an `auto_known` permit, so the machine keeps working; only never-seen apps prompt.
+    pub fn set_mode(&mut self, mode: FirewallMode, known_apps: &[String]) -> ModeChange {
+        let mut change = ModeChange::default();
+        if mode == FirewallMode::AskToConnect && self.state.mode != FirewallMode::AskToConnect {
+            let now = self.clock.now();
+            for app in known_apps.iter().map(|a| app_key(a)) {
+                if self.rules.contains_key(&app) || self.state.essentials.contains(&app) || self.self_paths.contains(&app) {
+                    continue;
+                }
+                let r = Rule {
+                    app: app.clone(),
+                    inbound: RuleAction::Allow,
+                    outbound: RuleAction::Allow,
+                    origin: Origin::AutoKnown,
+                    created: now,
+                    expires: None,
+                    temporary: false,
+                };
+                self.rules.insert(app, r.clone());
+                change.created.push(r);
+            }
+        }
+        self.state.mode = mode;
+        change
+    }
+
+    /// Create or replace a permanent rule.
+    pub fn set_rule(&mut self, app: &str, inbound: RuleAction, outbound: RuleAction, origin: Origin) -> Result<Rule, RuleError> {
+        self.insert(app, inbound, outbound, origin, None, false)
+    }
+
+    /// Temporary rule for one direction (Ask answer without "remember").
+    pub fn set_temporary(&mut self, app: &str, dir: Direction, action: RuleAction, ttl: i64) -> Result<Rule, RuleError> {
+        let (inb, outb) = match self.rules.get(&app_key(app)) {
+            Some(r) => (r.inbound, r.outbound),
+            None => (RuleAction::Default, RuleAction::Default),
+        };
+        let (inb, outb) = match dir {
+            Direction::In => (action, outb),
+            Direction::Out => (inb, action),
+        };
+        let exp = self.clock.now() + ttl;
+        self.insert(app, inb, outb, Origin::Ask, Some(exp), true)
+    }
+
+    fn insert(
+        &mut self,
+        app: &str,
+        inbound: RuleAction,
+        outbound: RuleAction,
+        origin: Origin,
+        expires: Option<i64>,
+        temporary: bool,
+    ) -> Result<Rule, RuleError> {
+        if inbound == RuleAction::Block || outbound == RuleAction::Block {
+            if let Some(why) = self.unblockable(app) {
+                return Err(RuleError::Unblockable(why));
+            }
+        }
+        let k = app_key(app);
+        let r = Rule { app: k.clone(), inbound, outbound, origin, created: self.clock.now(), expires, temporary };
+        self.rules.insert(k, r.clone());
+        Ok(r)
+    }
+
+    pub fn remove_rule(&mut self, app: &str) -> Result<Rule, RuleError> {
+        self.rules.remove(&app_key(app)).ok_or_else(|| RuleError::NoRule(app.to_string()))
+    }
+
+    /// "Reset firewall rules": removes every rule (user, ask and auto_known).
+    pub fn reset(&mut self) -> Vec<Rule> {
+        std::mem::take(&mut self.rules).into_values().collect()
+    }
+
+    /// Drop expired rules.
+    pub fn expire(&mut self) -> Vec<Rule> {
+        let now = self.clock.now();
+        let gone: Vec<String> = self.rules.values().filter(|r| !r.active(now)).map(|r| r.app.clone()).collect();
+        gone.into_iter().filter_map(|a| self.rules.remove(&a)).collect()
+    }
+
+    /// The app's last process exited: temporary Ask answers end.
+    pub fn on_app_exit(&mut self, app: &str) -> Option<Rule> {
+        let k = app_key(app);
+        if self.rules.get(&k).is_some_and(|r| r.temporary) {
+            self.rules.remove(&k)
+        } else {
+            None
+        }
+    }
+
+    /// The complete filter set for the current state (sorted by key).
+    pub fn desired_filters(&self) -> Vec<FilterSpec> {
+        let now = self.clock.now();
+        let mut out = Vec::new();
+        if !self.state.enabled {
+            return out;
+        }
+        for l in Layer::ALL {
+            out.push(FilterSpec::new(FilterKind::LoopbackPermit, l, None));
+        }
+        let mut essentials: BTreeSet<&String> = self.state.essentials.iter().collect();
+        essentials.extend(self.self_paths.iter());
+        for app in essentials {
+            for l in Layer::ALL {
+                out.push(FilterSpec::new(FilterKind::EssentialPermit, l, Some(app)));
+            }
+        }
+        match self.state.mode {
+            FirewallMode::BlockAll => {
+                for l in Layer::ALL {
+                    out.push(FilterSpec::new(FilterKind::BlockAllCatchAll, l, None));
+                }
+                // per-app filters are paused: rules stay in the DB, no filters installed
+            }
+            mode => {
+                for r in self.rules.values().filter(|r| r.active(now)) {
+                    for d in [Direction::In, Direction::Out] {
+                        let kind = match (r.action(d), mode) {
+                            (RuleAction::Block, _) => FilterKind::AppBlock,
+                            (RuleAction::Allow, FirewallMode::AskToConnect) => FilterKind::AppPermit,
+                            _ => continue,
+                        };
+                        for l in Layer::for_dir(d) {
+                            out.push(FilterSpec::new(kind, l, Some(&r.app)));
+                        }
+                    }
+                }
+                if mode == FirewallMode::AskToConnect {
+                    for l in Layer::ALL {
+                        out.push(FilterSpec::new(FilterKind::AskCatchAll, l, None));
+                    }
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::FakeClock;
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    const CURL: &str = r"C:\Windows\System32\curl.exe";
+    const EDGE: &str = r"c:\program files\edge\msedge.exe";
+    const SVC: &str = r"c:\kraxwire\kraxwire-service.exe";
+
+    fn engine() -> (RulesEngine, Arc<FakeClock>) {
+        let clock = FakeClock::at(1_000_000);
+        (RulesEngine::new(clock.clone(), FirewallState::default(), vec![], vec![SVC.into()]), clock)
+    }
+
+    fn kinds(f: &[FilterSpec]) -> BTreeMap<FilterKind, usize> {
+        let mut m = BTreeMap::new();
+        for x in f {
+            *m.entry(x.kind).or_default() += 1;
+        }
+        m
+    }
+
+    fn app_filters(f: &[FilterSpec]) -> Vec<FilterSpec> {
+        f.iter().filter(|x| matches!(x.kind, FilterKind::AppBlock | FilterKind::AppPermit)).cloned().collect()
+    }
+
+    #[test]
+    fn f5_m8_off_produces_no_filters() {
+        let (mut e, _) = engine();
+        e.set_rule(CURL, RuleAction::Default, RuleAction::Block, Origin::User).unwrap();
+        for mode in [FirewallMode::ClickToBlock, FirewallMode::AskToConnect, FirewallMode::BlockAll] {
+            e.set_mode(mode, &[]);
+            e.set_enabled(false);
+            assert!(e.desired_filters().is_empty(), "{mode:?}");
+            e.set_enabled(true);
+            assert!(!e.desired_filters().is_empty());
+        }
+    }
+
+    #[test]
+    fn m1_click_to_block_filters_match_plan_table() {
+        let (mut e, _) = engine();
+        e.set_rule(CURL, RuleAction::Default, RuleAction::Block, Origin::User).unwrap();
+        e.set_rule(EDGE, RuleAction::Allow, RuleAction::Allow, Origin::User).unwrap();
+        let f = e.desired_filters();
+        let k = kinds(&f);
+        assert_eq!(k.get(&FilterKind::LoopbackPermit), Some(&4));
+        assert_eq!(k.get(&FilterKind::EssentialPermit), Some(&12), "System + svchost + service × 4 layers");
+        assert_eq!(k.get(&FilterKind::AppBlock), Some(&2), "curl outbound v4+v6 only");
+        assert_eq!(k.get(&FilterKind::AppPermit), None, "allow is the default in Click to block");
+        assert_eq!(k.get(&FilterKind::AskCatchAll), None);
+        assert_eq!(k.get(&FilterKind::BlockAllCatchAll), None);
+        let blocks: BTreeSet<_> = f.iter().filter(|x| x.kind == FilterKind::AppBlock).map(|x| x.layer).collect();
+        assert_eq!(blocks, BTreeSet::from([Layer::ConnectV4, Layer::ConnectV6]));
+        assert!(f.iter().all(|x| x.weight == x.kind.weight() && x.action == x.kind.action()));
+    }
+
+    #[test]
+    fn m2_ask_to_connect_filters_match_plan_table() {
+        let (mut e, _) = engine();
+        e.set_rule(CURL, RuleAction::Block, RuleAction::Block, Origin::User).unwrap();
+        e.set_rule(EDGE, RuleAction::Default, RuleAction::Allow, Origin::Ask).unwrap();
+        e.set_mode(FirewallMode::AskToConnect, &[]);
+        let k = kinds(&e.desired_filters());
+        assert_eq!(k.get(&FilterKind::AppBlock), Some(&4), "curl in+out");
+        assert_eq!(k.get(&FilterKind::AppPermit), Some(&2), "edge out");
+        assert_eq!(k.get(&FilterKind::AskCatchAll), Some(&4));
+        assert_eq!(k.get(&FilterKind::BlockAllCatchAll), None);
+        // weights: block > permit > catch-all
+        assert!(FilterKind::AppBlock.weight() > FilterKind::AppPermit.weight());
+        assert!(FilterKind::AppPermit.weight() > FilterKind::AskCatchAll.weight());
+        assert!(FilterKind::EssentialPermit.weight() > FilterKind::BlockAllCatchAll.weight());
+        assert!(FilterKind::LoopbackPermit.weight() > FilterKind::EssentialPermit.weight());
+    }
+
+    #[test]
+    fn m6_block_all_filters_match_plan_table() {
+        let (mut e, _) = engine();
+        e.set_rule(CURL, RuleAction::Block, RuleAction::Block, Origin::User).unwrap();
+        e.set_rule(EDGE, RuleAction::Allow, RuleAction::Allow, Origin::User).unwrap();
+        e.set_mode(FirewallMode::BlockAll, &[]);
+        let f = e.desired_filters();
+        let k = kinds(&f);
+        assert_eq!(k.get(&FilterKind::BlockAllCatchAll), Some(&4));
+        assert_eq!(k.get(&FilterKind::LoopbackPermit), Some(&4));
+        assert_eq!(k.get(&FilterKind::EssentialPermit), Some(&12));
+        assert!(app_filters(&f).is_empty(), "per-app filters paused");
+        let ess: BTreeSet<_> = f.iter().filter_map(|x| x.app.clone()).collect();
+        assert_eq!(
+            ess,
+            BTreeSet::from(["system".to_string(), r"%systemroot%\system32\svchost.exe".to_string(), SVC.to_string()])
+        );
+    }
+
+    #[test]
+    fn m6_essentials_are_configurable_and_sshd_is_not_default() {
+        let (mut e, _) = engine();
+        assert!(!e.state().essentials.iter().any(|p| p.contains("sshd")));
+        e.set_essentials(&["System".into(), r"C:\Windows\System32\OpenSSH\sshd.exe".into()]);
+        e.set_mode(FirewallMode::BlockAll, &[]);
+        let apps: BTreeSet<_> = e.desired_filters().into_iter().filter_map(|x| x.app).collect();
+        assert!(apps.contains(r"c:\windows\system32\openssh\sshd.exe"));
+        assert!(!apps.iter().any(|a| a.contains("svchost")));
+    }
+
+    #[test]
+    fn m5a_entering_ask_creates_auto_known_only_for_seen_apps_without_rule() {
+        let (mut e, _) = engine();
+        e.set_rule(CURL, RuleAction::Default, RuleAction::Block, Origin::User).unwrap();
+        let known = vec![CURL.to_string(), EDGE.to_string(), "System".to_string(), SVC.to_string()];
+        let ch = e.set_mode(FirewallMode::AskToConnect, &known);
+        assert_eq!(ch.created.len(), 1, "only edge: curl has a rule, System is essential, service is self");
+        let r = &ch.created[0];
+        assert_eq!((r.app.as_str(), r.origin, r.inbound, r.outbound), (EDGE, Origin::AutoKnown, RuleAction::Allow, RuleAction::Allow));
+        assert_eq!(e.rule(CURL).unwrap().outbound, RuleAction::Block, "existing rule untouched");
+        // a never-seen app has no rule → only the Ask catch-all applies to it
+        assert!(e.rule(r"c:\new\tool.exe").is_none());
+        let f = e.desired_filters();
+        assert!(f.iter().any(|x| x.kind == FilterKind::AppPermit && x.app.as_deref() == Some(EDGE)));
+        // re-entering Ask (already in Ask) creates nothing new
+        assert!(e.set_mode(FirewallMode::AskToConnect, &[r"c:\other.exe".into()]).created.is_empty());
+    }
+
+    #[test]
+    fn m7_block_all_pauses_and_restores_per_app_filters() {
+        for back in [FirewallMode::ClickToBlock, FirewallMode::AskToConnect] {
+            let (mut e, _) = engine();
+            e.set_rule(CURL, RuleAction::Default, RuleAction::Block, Origin::User).unwrap();
+            e.set_rule(EDGE, RuleAction::Allow, RuleAction::Allow, Origin::Ask).unwrap();
+            e.set_mode(back, &[]);
+            let before_filters = e.desired_filters();
+            let before_rules: Vec<Rule> = e.rules().cloned().collect();
+            e.set_mode(FirewallMode::BlockAll, &[CURL.into(), EDGE.into()]);
+            assert_eq!(e.rules().cloned().collect::<Vec<_>>(), before_rules, "rules unchanged while in Block all");
+            assert!(app_filters(&e.desired_filters()).is_empty());
+            e.set_mode(back, &[]);
+            assert_eq!(e.desired_filters(), before_filters, "Block all → {back:?} restores the exact filter set");
+            assert_eq!(app_filters(&e.desired_filters()), app_filters(&before_filters));
+        }
+    }
+
+    #[test]
+    fn f6_reset_removes_user_ask_and_auto_known_rules() {
+        let (mut e, _) = engine();
+        e.set_rule(CURL, RuleAction::Default, RuleAction::Block, Origin::User).unwrap();
+        e.set_rule(r"c:\a.exe", RuleAction::Allow, RuleAction::Allow, Origin::Ask).unwrap();
+        e.set_mode(FirewallMode::AskToConnect, &[EDGE.into()]);
+        assert_eq!(e.rules().count(), 3);
+        let removed = e.reset();
+        let origins: BTreeSet<_> = removed.iter().map(|r| r.origin).collect();
+        assert_eq!(origins, BTreeSet::from([Origin::User, Origin::Ask, Origin::AutoKnown]));
+        assert_eq!(e.rules().count(), 0);
+        assert!(app_filters(&e.desired_filters()).is_empty());
+    }
+
+    #[test]
+    fn f4_diff_is_minimal_and_idempotent() {
+        let (mut e, _) = engine();
+        let empty = BTreeSet::new();
+        let d0 = diff(&empty, &e.desired_filters());
+        assert!(d0.remove.is_empty());
+        let mut installed: BTreeSet<Uuid> = d0.add.iter().map(|f| f.key).collect();
+        assert!(diff(&installed, &e.desired_filters()).is_empty(), "idempotent");
+        // block curl → exactly two additions
+        e.set_rule(CURL, RuleAction::Default, RuleAction::Block, Origin::User).unwrap();
+        let d1 = diff(&installed, &e.desired_filters());
+        assert_eq!(d1.add.len(), 2);
+        assert!(d1.remove.is_empty());
+        installed.extend(d1.add.iter().map(|f| f.key));
+        // unblock → exactly those two removed
+        e.remove_rule(CURL).unwrap();
+        let d2 = diff(&installed, &e.desired_filters());
+        assert!(d2.add.is_empty());
+        assert_eq!(d2.remove.len(), 2);
+        assert_eq!(BTreeSet::from_iter(d2.remove.iter().copied()), d1.add.iter().map(|f| f.key).collect());
+        // foreign/stale keys under our provider are removed
+        let mut with_stale = installed.clone();
+        with_stale.insert(Uuid::from_u128(42));
+        assert!(diff(&with_stale, &e.desired_filters()).remove.contains(&Uuid::from_u128(42)));
+    }
+
+    #[test]
+    fn filter_keys_are_deterministic_and_unique() {
+        let a = FilterSpec::new(FilterKind::AppBlock, Layer::ConnectV4, Some("c:\\x.exe"));
+        let b = FilterSpec::new(FilterKind::AppBlock, Layer::ConnectV4, Some("c:\\x.exe"));
+        assert_eq!(a.key, b.key);
+        assert_eq!(a.key.get_version_num(), 5);
+        let (mut e, _) = engine();
+        e.set_rule(CURL, RuleAction::Block, RuleAction::Block, Origin::User).unwrap();
+        e.set_mode(FirewallMode::AskToConnect, &[EDGE.into()]);
+        let f = e.desired_filters();
+        let keys: BTreeSet<_> = f.iter().map(|x| x.key).collect();
+        assert_eq!(keys.len(), f.len(), "no key collisions");
+        assert_ne!(FilterSpec::new(FilterKind::AppBlock, Layer::ConnectV6, Some("c:\\x.exe")).key, a.key);
+        assert_ne!(PROVIDER_KEY, SUBLAYER_KEY);
+        assert_eq!(PROVIDER_KEY.to_string().to_uppercase(), "3F067226-EB38-445C-B77B-865AAA5347D7");
+        assert_eq!(SUBLAYER_KEY.to_string().to_uppercase(), "4EE69159-2C21-4FAB-B156-307EA01E02E0");
+    }
+
+    #[test]
+    fn f7_unblockable_apps_are_refused() {
+        let (mut e, _) = engine();
+        for app in [
+            "System",
+            r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18\MsMpEng.exe",
+            SVC,
+        ] {
+            let err = e.set_rule(app, RuleAction::Default, RuleAction::Block, Origin::User).unwrap_err();
+            assert!(matches!(err, RuleError::Unblockable(_)), "{app}");
+            assert!(e.set_temporary(app, Direction::Out, RuleAction::Block, 60).is_err());
+            // allowing is fine
+            assert!(e.set_rule(app, RuleAction::Allow, RuleAction::Allow, Origin::User).is_ok());
+        }
+        assert!(e.unblockable(CURL).is_none());
+    }
+
+    #[test]
+    fn m4_temporary_rules_expire_after_ttl_and_on_exit() {
+        let (mut e, clock) = engine();
+        e.set_mode(FirewallMode::AskToConnect, &[]);
+        e.set_temporary(CURL, Direction::Out, RuleAction::Allow, 3600).unwrap();
+        e.set_temporary(EDGE, Direction::Out, RuleAction::Allow, 3600).unwrap();
+        assert_eq!(app_filters(&e.desired_filters()).len(), 4);
+        // curl exits → its temporary allow ends
+        assert!(e.on_app_exit(CURL).is_some());
+        assert!(e.rule(CURL).is_none());
+        // edge: 1 h later the rule is inactive and expire() removes it
+        clock.advance(3600);
+        assert!(app_filters(&e.desired_filters()).is_empty(), "inactive rules produce no filters");
+        assert_eq!(e.expire().len(), 1);
+        // permanent rules are not touched by on_app_exit
+        e.set_rule(CURL, RuleAction::Default, RuleAction::Allow, Origin::Ask).unwrap();
+        assert!(e.on_app_exit(CURL).is_none());
+        assert!(e.rule(CURL).is_some());
+    }
+}

@@ -1,0 +1,705 @@
+//! Alerts (features.md A1–A12, A19–A23). Trigger logic is pure; inputs come from the service.
+//!
+//! IDs follow GlassWire's Event Log manifest where an equivalent exists (analysis.md §6).
+
+use std::collections::{BTreeSet, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::ask::AskRequest;
+use crate::clock::SharedClock;
+use crate::dataplan::{percent_used, period_bounds, DataPlan};
+use crate::model::{AppInfo, Direction};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum AlertKind {
+    /// A1, GlassWire ID 1.
+    FirstNetworkActivity,
+    /// A6, ID 2 (hosts / lmhosts).
+    SystemFileChanged,
+    /// A10, ID 3.
+    DeviceListChanged,
+    /// A2, ID 4.
+    AppInfoChanged,
+    /// A19, ID 5.
+    AwayReport,
+    /// A9, ID 6.
+    ArpChanged,
+    /// A3, ID 7 (bandwidth / data-plan limit).
+    DataPlan,
+    /// A8, ID 8.
+    ProxyChanged,
+    /// A7, ID 9.
+    DnsServersChanged,
+    /// A4, ID 10.
+    InternetAccess,
+    /// A11, ID 16.
+    RdpSession,
+    /// A12 ("Security Settings monitor").
+    SecuritySettings,
+    /// A5, the Ask-to-connect request itself.
+    AskToConnect,
+}
+
+impl AlertKind {
+    pub const ALL: [AlertKind; 13] = [
+        AlertKind::FirstNetworkActivity,
+        AlertKind::SystemFileChanged,
+        AlertKind::DeviceListChanged,
+        AlertKind::AppInfoChanged,
+        AlertKind::AwayReport,
+        AlertKind::ArpChanged,
+        AlertKind::DataPlan,
+        AlertKind::ProxyChanged,
+        AlertKind::DnsServersChanged,
+        AlertKind::InternetAccess,
+        AlertKind::RdpSession,
+        AlertKind::SecuritySettings,
+        AlertKind::AskToConnect,
+    ];
+
+    /// Stable numeric id (DB column). GlassWire's ID where one exists.
+    pub fn id(self) -> i64 {
+        match self {
+            AlertKind::FirstNetworkActivity => 1,
+            AlertKind::SystemFileChanged => 2,
+            AlertKind::DeviceListChanged => 3,
+            AlertKind::AppInfoChanged => 4,
+            AlertKind::AwayReport => 5,
+            AlertKind::ArpChanged => 6,
+            AlertKind::DataPlan => 7,
+            AlertKind::ProxyChanged => 8,
+            AlertKind::DnsServersChanged => 9,
+            AlertKind::InternetAccess => 10,
+            AlertKind::RdpSession => 16,
+            AlertKind::SecuritySettings => 100,
+            AlertKind::AskToConnect => 101,
+        }
+    }
+
+    pub fn from_id(id: i64) -> Option<AlertKind> {
+        AlertKind::ALL.into_iter().find(|k| k.id() == id)
+    }
+
+    /// Settings label (GlassWire wording).
+    pub fn label(self) -> &'static str {
+        match self {
+            AlertKind::FirstNetworkActivity => "First network activity",
+            AlertKind::SystemFileChanged => "System file monitor",
+            AlertKind::DeviceListChanged => "Device list monitor",
+            AlertKind::AppInfoChanged => "Application info monitor",
+            AlertKind::AwayReport => "While you were away",
+            AlertKind::ArpChanged => "ARP spoofing detection",
+            AlertKind::DataPlan => "Bandwidth overage monitor",
+            AlertKind::ProxyChanged => "Proxy settings monitor",
+            AlertKind::DnsServersChanged => "DNS server settings monitor",
+            AlertKind::InternetAccess => "Internet access monitor",
+            AlertKind::RdpSession => "RDP detection",
+            AlertKind::SecuritySettings => "Security settings monitor",
+            AlertKind::AskToConnect => "Ask to connect",
+        }
+    }
+
+    /// "Important" alerts are unread by default; "Logs" are read by default (GlassWire).
+    pub fn default_severity(self) -> Severity {
+        match self {
+            AlertKind::InternetAccess | AlertKind::DeviceListChanged | AlertKind::AwayReport | AlertKind::RdpSession => Severity::Log,
+            _ => Severity::Important,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Severity {
+    Important,
+    Log,
+}
+
+impl Severity {
+    pub fn id(self) -> i64 {
+        match self {
+            Severity::Important => 1,
+            Severity::Log => 0,
+        }
+    }
+    pub fn from_id(v: i64) -> Severity {
+        if v == 1 {
+            Severity::Important
+        } else {
+            Severity::Log
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Alert {
+    /// DB row id; 0 until stored.
+    pub id: i64,
+    pub ts: i64,
+    pub kind: AlertKind,
+    pub severity: Severity,
+    pub app: Option<String>,
+    pub host: Option<String>,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub data: serde_json::Value,
+    pub read: bool,
+}
+
+/// Selection of alerts for bulk operations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AlertSel {
+    All,
+    Ids(Vec<i64>),
+}
+
+/// Alert list query (A20–A22).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertQuery {
+    pub offset: u32,
+    pub limit: u32,
+    pub kind: Option<AlertKind>,
+    pub severity: Option<Severity>,
+    pub unread_only: bool,
+}
+
+impl Default for AlertQuery {
+    fn default() -> Self {
+        AlertQuery { offset: 0, limit: 200, kind: None, severity: None, unread_only: false }
+    }
+}
+
+/// Per-type toggles (A23). Stored as the set of disabled kinds so new kinds default to on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertSettings {
+    pub disabled: BTreeSet<AlertKind>,
+}
+
+impl AlertSettings {
+    pub fn enabled(&self, k: AlertKind) -> bool {
+        !self.disabled.contains(&k)
+    }
+    pub fn set(&mut self, k: AlertKind, on: bool) {
+        if on {
+            self.disabled.remove(&k);
+        } else {
+            self.disabled.insert(k);
+        }
+    }
+}
+
+/// One detected change of an app's identity (A2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppChange {
+    BinaryChanged { old: String, new: String },
+    PublisherChanged { old: String, new: String },
+    Unsigned,
+    VersionChanged { old: String, new: String },
+}
+
+/// Compare a stored app record with a fresh one. Fields that are unknown on either side are
+/// not compared.
+pub fn app_changes(old: &AppInfo, new: &AppInfo) -> Vec<AppChange> {
+    let mut v = Vec::new();
+    if let (Some(a), Some(b)) = (&old.sha256, &new.sha256) {
+        if a != b {
+            v.push(AppChange::BinaryChanged { old: a.clone(), new: b.clone() });
+        }
+    }
+    match (&old.publisher, &new.publisher) {
+        (Some(_), None) => v.push(AppChange::Unsigned),
+        (Some(a), Some(b)) if a != b => v.push(AppChange::PublisherChanged { old: a.clone(), new: b.clone() }),
+        _ => {}
+    }
+    if let (Some(a), Some(b)) = (&old.version, &new.version) {
+        if a != b {
+            v.push(AppChange::VersionChanged { old: a.clone(), new: b.clone() });
+        }
+    }
+    v
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ConnState {
+    reported: Option<bool>,
+    candidate: Option<(bool, i64)>,
+}
+
+/// Generates alerts from service observations.
+pub struct AlertEngine {
+    clock: SharedClock,
+    settings: AlertSettings,
+    debounce_s: i64,
+    conn: ConnState,
+    plan_fired: HashSet<(i64, u32)>,
+}
+
+impl AlertEngine {
+    pub fn new(clock: SharedClock, settings: AlertSettings, connectivity_debounce_s: u32) -> AlertEngine {
+        AlertEngine {
+            clock,
+            settings,
+            debounce_s: connectivity_debounce_s as i64,
+            conn: ConnState::default(),
+            plan_fired: HashSet::new(),
+        }
+    }
+
+    pub fn set_settings(&mut self, s: AlertSettings, connectivity_debounce_s: u32) {
+        self.settings = s;
+        self.debounce_s = connectivity_debounce_s as i64;
+    }
+
+    fn emit(&self, kind: AlertKind, app: Option<&str>, host: Option<&str>, title: String, body: String, data: serde_json::Value) -> Option<Alert> {
+        if !self.settings.enabled(kind) {
+            return None;
+        }
+        let severity = kind.default_severity();
+        Some(Alert {
+            id: 0,
+            ts: self.clock.now(),
+            kind,
+            severity,
+            app: app.map(str::to_owned),
+            host: host.map(str::to_owned),
+            title,
+            body,
+            data,
+            read: severity == Severity::Log,
+        })
+    }
+
+    /// A1: an app used the network for the first time.
+    pub fn first_activity(&self, app: &AppInfo, remote: Option<&str>, host: Option<&str>) -> Option<Alert> {
+        let to = host.or(remote).unwrap_or("the network");
+        self.emit(
+            AlertKind::FirstNetworkActivity,
+            Some(&app.path),
+            host.or(remote),
+            "First network activity".into(),
+            format!("{} initiated its first network connection to {to}", app.name),
+            serde_json::json!({
+                "path": app.path, "publisher": app.publisher, "version": app.version,
+                "sha256": app.sha256, "remote": remote,
+            }),
+        )
+    }
+
+    /// A2: hash, signer or version changed (one alert per change).
+    pub fn app_changed(&self, old: &AppInfo, new: &AppInfo) -> Vec<Alert> {
+        app_changes(old, new)
+            .into_iter()
+            .filter_map(|c| {
+                let body = match &c {
+                    AppChange::BinaryChanged { .. } => format!("{} executable changed.", new.name),
+                    AppChange::PublisherChanged { old, new: n } => format!("{} publisher changed from {old} to {n}.", new.name),
+                    AppChange::Unsigned => format!("{} is no longer signed.", new.name),
+                    AppChange::VersionChanged { old, new: n } => format!("{} version changed from {old} to {n}.", new.name),
+                };
+                self.emit(
+                    AlertKind::AppInfoChanged,
+                    Some(&new.path),
+                    None,
+                    "Application info changed".into(),
+                    body,
+                    serde_json::to_value(&c).unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    /// A4: feed connectivity observations (on change and periodically). An alert is raised
+    /// once a new state has been stable for the debounce time. The first observation only
+    /// sets the baseline.
+    pub fn observe_connectivity(&mut self, connected: bool) -> Option<Alert> {
+        let now = self.clock.now();
+        let Some(reported) = self.conn.reported else {
+            self.conn.reported = Some(connected);
+            return None;
+        };
+        if connected == reported {
+            self.conn.candidate = None;
+            return None;
+        }
+        match self.conn.candidate {
+            Some((c, since)) if c == connected => {
+                if now - since < self.debounce_s {
+                    return None;
+                }
+            }
+            _ => {
+                self.conn.candidate = Some((connected, now));
+                if self.debounce_s > 0 {
+                    return None;
+                }
+            }
+        }
+        self.conn.reported = Some(connected);
+        self.conn.candidate = None;
+        let (title, body) = if connected {
+            ("Internet access changed", "Internet connection now available.")
+        } else {
+            ("Internet access changed", "Internet connection was lost.")
+        };
+        self.emit(AlertKind::InternetAccess, None, None, title.into(), body.into(), serde_json::json!({ "connected": connected }))
+    }
+
+    /// A3: check usage against the data plan. 75 % and 100 % each fire once per period.
+    pub fn data_plan(&mut self, plan: &DataPlan, used: u64, tz_offset_s: i32) -> Option<Alert> {
+        if !plan.enabled {
+            return None;
+        }
+        let (start, end) = period_bounds(plan, self.clock.now(), tz_offset_s);
+        let pct = percent_used(plan, used);
+        let level = if pct >= 100 {
+            100
+        } else if pct >= 75 {
+            75
+        } else {
+            return None;
+        };
+        if self.plan_fired.contains(&(start, level)) {
+            return None;
+        }
+        self.plan_fired.insert((start, level));
+        if level == 100 {
+            self.plan_fired.insert((start, 75));
+        }
+        self.plan_fired.retain(|(s, _)| *s >= start);
+        let (title, body) = if level == 100 {
+            ("Traffic limit reached", format!("You just hit your {} traffic limit.", human_bytes(plan.limit_bytes)))
+        } else {
+            ("Nearing traffic limit", format!("You used 75% of your {} traffic limit.", human_bytes(plan.limit_bytes)))
+        };
+        self.emit(
+            AlertKind::DataPlan,
+            None,
+            None,
+            title.into(),
+            body,
+            serde_json::json!({ "level": level, "used": used, "limit": plan.limit_bytes, "period_start": start, "period_end": end }),
+        )
+    }
+
+    /// A5: an Ask-to-connect prompt was raised.
+    pub fn ask_request(&self, req: &AskRequest) -> Option<Alert> {
+        let dir = match req.direction {
+            Direction::Out => "Outgoing connection",
+            Direction::In => "Incoming connection",
+        };
+        let target = req.host.clone().unwrap_or_else(|| req.remote.clone());
+        self.emit(
+            AlertKind::AskToConnect,
+            Some(&req.app),
+            Some(&target),
+            dir.into(),
+            format!("{} wants to connect to {target}. It is blocked until you decide.", crate::model::app_file_name(&req.app)),
+            serde_json::json!({ "ask_id": req.id, "remote": req.remote, "direction": req.direction }),
+        )
+    }
+
+    /// A6: hosts / lmhosts changed.
+    pub fn system_file_changed(&self, path: &str) -> Option<Alert> {
+        self.emit(AlertKind::SystemFileChanged, None, None, "System file changed".into(), format!("System file \"{path}\" changed."), serde_json::json!({ "path": path }))
+    }
+
+    /// A7: DNS servers of an interface changed.
+    pub fn dns_servers_changed(&self, iface: &str, added: &[String], removed: &[String]) -> Option<Alert> {
+        self.emit(
+            AlertKind::DnsServersChanged,
+            None,
+            None,
+            "DNS server settings changed".into(),
+            format!("DNS servers of {iface} changed. New: {}. Removed: {}.", list(added), list(removed)),
+            serde_json::json!({ "interface": iface, "added": added, "removed": removed }),
+        )
+    }
+
+    /// A8: system proxy changed.
+    pub fn proxy_changed(&self, description: &str) -> Option<Alert> {
+        self.emit(AlertKind::ProxyChanged, None, None, "Proxy settings changed".into(), format!("System proxy server settings were changed: {description}"), serde_json::json!({ "proxy": description }))
+    }
+
+    /// A9: an ARP entry's MAC changed.
+    pub fn arp_changed(&self, ip: &str, old_mac: &str, new_mac: &str) -> Option<Alert> {
+        self.emit(
+            AlertKind::ArpChanged,
+            None,
+            Some(ip),
+            "ARP table content changed".into(),
+            format!("IP: {ip}, Old MAC: {old_mac}, New MAC: {new_mac}"),
+            serde_json::json!({ "ip": ip, "old": old_mac, "new": new_mac }),
+        )
+    }
+
+    /// A10: a network adapter appeared or disappeared.
+    pub fn device_changed(&self, name: &str, added: bool) -> Option<Alert> {
+        let verb = if added { "added" } else { "removed" };
+        self.emit(AlertKind::DeviceListChanged, None, None, "Device list changed".into(), format!("Device \"{name}\" was {verb}."), serde_json::json!({ "device": name, "added": added }))
+    }
+
+    /// A11: RDP login / logout.
+    pub fn rdp_session(&self, user: &str, client: Option<&str>, login: bool) -> Option<Alert> {
+        let (t, b) = if login {
+            ("RDP connected", "Remote Desktop connection initiated.")
+        } else {
+            ("RDP disconnected", "Remote Desktop connection terminated.")
+        };
+        self.emit(AlertKind::RdpSession, None, client, t.into(), format!("{b} User: {user}"), serde_json::json!({ "user": user, "client": client, "login": login }))
+    }
+
+    /// A12: a security setting (e.g. Windows Firewall profile) turned on or off.
+    pub fn security_setting(&self, name: &str, on: bool) -> Option<Alert> {
+        let state = if on { "on" } else { "off" };
+        self.emit(AlertKind::SecuritySettings, None, None, "Security settings changed".into(), format!("\"{name}\" is now {state}."), serde_json::json!({ "setting": name, "on": on }))
+    }
+
+    /// A19: summary after the user was idle.
+    pub fn away_report(&self, from: i64, to: i64, apps: usize, alerts: usize) -> Option<Alert> {
+        self.emit(
+            AlertKind::AwayReport,
+            None,
+            None,
+            "While you were away".into(),
+            format!("While you were away {apps} apps accessed the network. {alerts} alerts were received."),
+            serde_json::json!({ "from": from, "to": to, "apps": apps, "alerts": alerts }),
+        )
+    }
+}
+
+fn list(v: &[String]) -> String {
+    if v.is_empty() {
+        "none".into()
+    } else {
+        v.join(", ")
+    }
+}
+
+/// 1536 → "1.5 KB" (binary units, GlassWire style).
+pub fn human_bytes(b: u64) -> String {
+    const U: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = b as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < U.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{b} B")
+    } else if v.fract() == 0.0 {
+        format!("{v:.0} {}", U[i])
+    } else {
+        format!("{v:.1} {}", U[i])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::FakeClock;
+    use crate::dataplan::PlanPeriod;
+    use std::sync::Arc;
+
+    fn engine() -> (AlertEngine, Arc<FakeClock>) {
+        let c = FakeClock::at(1_796_515_200); // 2026-12-05 00:00 UTC
+        (AlertEngine::new(c.clone(), AlertSettings::default(), 10), c)
+    }
+
+    fn app(path: &str) -> AppInfo {
+        AppInfo {
+            path: path.into(),
+            name: "curl".into(),
+            publisher: Some("Microsoft Windows".into()),
+            version: Some("8.4.0".into()),
+            sha256: Some("aa".into()),
+            ..Default::default()
+        }
+    }
+
+    fn disabled(k: AlertKind) -> AlertSettings {
+        let mut s = AlertSettings::default();
+        s.set(k, false);
+        s
+    }
+
+    #[test]
+    fn a1_first_network_activity() {
+        let (e, c) = engine();
+        let a = e.first_activity(&app(r"c:\curl.exe"), Some("93.184.216.34:443"), Some("example.com")).unwrap();
+        assert_eq!(a.kind, AlertKind::FirstNetworkActivity);
+        assert_eq!(a.ts, c.now());
+        assert!(a.body.contains("curl initiated its first network connection to example.com"));
+        assert_eq!(a.severity, Severity::Important);
+        assert!(!a.read, "important alerts start unread");
+        let e2 = AlertEngine::new(c.clone(), disabled(AlertKind::FirstNetworkActivity), 10);
+        assert!(e2.first_activity(&app("x"), None, None).is_none());
+    }
+
+    #[test]
+    fn a2_app_changed_hash_signer_version() {
+        let (e, c) = engine();
+        let old = app(r"c:\tool.exe");
+        let mut new = old.clone();
+        new.sha256 = Some("bb".into());
+        let a = e.app_changed(&old, &new);
+        assert_eq!(a.len(), 1);
+        assert!(a[0].body.contains("executable changed"));
+        new.publisher = Some("Evil Corp".into());
+        new.version = Some("9.0".into());
+        let kinds: Vec<_> = app_changes(&old, &new);
+        assert_eq!(kinds.len(), 3);
+        assert_eq!(e.app_changed(&old, &new).len(), 3);
+        new.publisher = None;
+        assert!(app_changes(&old, &new).contains(&AppChange::Unsigned));
+        // unknown fields are not compared
+        let mut partial = old.clone();
+        partial.sha256 = None;
+        partial.version = None;
+        assert!(app_changes(&old, &partial).is_empty());
+        assert!(app_changes(&old, &old).is_empty());
+        let e2 = AlertEngine::new(c, disabled(AlertKind::AppInfoChanged), 10);
+        assert!(e2.app_changed(&old, &new).is_empty());
+    }
+
+    #[test]
+    fn a3_data_plan_75_and_100_once_per_period() {
+        let (mut e, c) = engine();
+        let plan = DataPlan { enabled: true, period: PlanPeriod::Day, limit_bytes: 1000, ..Default::default() };
+        assert!(e.data_plan(&plan, 500, 0).is_none());
+        let a = e.data_plan(&plan, 760, 0).unwrap();
+        assert_eq!(a.data["level"], 75);
+        assert_eq!(a.title, "Nearing traffic limit");
+        assert!(e.data_plan(&plan, 800, 0).is_none(), "75 % only once");
+        let a = e.data_plan(&plan, 1000, 0).unwrap();
+        assert_eq!(a.data["level"], 100);
+        assert!(a.body.contains("1000 B") || a.body.contains("traffic limit"));
+        assert!(e.data_plan(&plan, 5000, 0).is_none(), "100 % only once");
+        // next day: fires again; jumping straight to 100 % fires 100 only
+        c.advance(86_400);
+        let a = e.data_plan(&plan, 2000, 0).unwrap();
+        assert_eq!(a.data["level"], 100);
+        assert!(e.data_plan(&plan, 2000, 0).is_none());
+        assert!(e.data_plan(&DataPlan { enabled: false, ..plan.clone() }, 99999, 0).is_none());
+        let mut e2 = AlertEngine::new(c, disabled(AlertKind::DataPlan), 10);
+        assert!(e2.data_plan(&plan, 5000, 0).is_none());
+    }
+
+    #[test]
+    fn a4_connectivity_lost_and_restored_with_debounce() {
+        let (mut e, c) = engine();
+        assert!(e.observe_connectivity(true).is_none(), "baseline");
+        // a 5 s flap is ignored
+        assert!(e.observe_connectivity(false).is_none());
+        c.advance(5);
+        assert!(e.observe_connectivity(true).is_none());
+        c.advance(20);
+        assert!(e.observe_connectivity(true).is_none());
+        // a stable loss is reported after 10 s
+        assert!(e.observe_connectivity(false).is_none());
+        c.advance(9);
+        assert!(e.observe_connectivity(false).is_none());
+        c.advance(1);
+        let a = e.observe_connectivity(false).unwrap();
+        assert_eq!(a.body, "Internet connection was lost.");
+        assert_eq!(a.severity, Severity::Log);
+        assert!(a.read, "log alerts start read");
+        c.advance(30);
+        assert!(e.observe_connectivity(false).is_none(), "no repeat");
+        assert!(e.observe_connectivity(true).is_none());
+        c.advance(10);
+        assert_eq!(e.observe_connectivity(true).unwrap().body, "Internet connection now available.");
+        // disabled type: state still tracked, nothing emitted
+        e.set_settings(disabled(AlertKind::InternetAccess), 10);
+        e.observe_connectivity(false);
+        c.advance(10);
+        assert!(e.observe_connectivity(false).is_none());
+    }
+
+    #[test]
+    fn a5_ask_request_alert() {
+        let (e, c) = engine();
+        let req = AskRequest {
+            id: 7,
+            app: r"c:\tools\curl_new.exe".into(),
+            direction: Direction::Out,
+            remote: "93.184.216.34:443".into(),
+            host: Some("example.com".into()),
+            more_remotes: vec![],
+            attempts: 1,
+            first_seen: 0,
+            last_seen: 0,
+        };
+        let a = e.ask_request(&req).unwrap();
+        assert_eq!(a.kind, AlertKind::AskToConnect);
+        assert_eq!(a.title, "Outgoing connection");
+        assert!(a.body.contains("curl_new.exe wants to connect to example.com"));
+        assert_eq!(a.data["ask_id"], 7);
+        let e2 = AlertEngine::new(c, disabled(AlertKind::AskToConnect), 10);
+        assert!(e2.ask_request(&req).is_none());
+    }
+
+    #[test]
+    fn a23_every_kind_is_suppressed_when_disabled() {
+        let c = FakeClock::at(1_000);
+        for k in AlertKind::ALL {
+            let mut on = AlertEngine::new(c.clone(), AlertSettings::default(), 0);
+            let mut off = AlertEngine::new(c.clone(), disabled(k), 0);
+            let fire = |e: &mut AlertEngine| -> Option<Alert> {
+                match k {
+                    AlertKind::FirstNetworkActivity => e.first_activity(&app("a"), None, None),
+                    AlertKind::SystemFileChanged => e.system_file_changed(r"c:\windows\system32\drivers\etc\hosts"),
+                    AlertKind::DeviceListChanged => e.device_changed("Ethernet 2", true),
+                    AlertKind::AppInfoChanged => {
+                        let mut n = app("a");
+                        n.sha256 = Some("zz".into());
+                        e.app_changed(&app("a"), &n).pop()
+                    }
+                    AlertKind::AwayReport => e.away_report(0, 100, 3, 1),
+                    AlertKind::ArpChanged => e.arp_changed("192.168.1.1", "aa", "bb"),
+                    AlertKind::DataPlan => e.data_plan(&DataPlan { enabled: true, limit_bytes: 10, ..Default::default() }, 100, 0),
+                    AlertKind::ProxyChanged => e.proxy_changed("http=proxy:8080"),
+                    AlertKind::DnsServersChanged => e.dns_servers_changed("Ethernet", &["1.1.1.1".into()], &[]),
+                    AlertKind::InternetAccess => {
+                        e.observe_connectivity(true);
+                        e.observe_connectivity(false)
+                    }
+                    AlertKind::RdpSession => e.rdp_session("bob", Some("10.0.0.9"), true),
+                    AlertKind::SecuritySettings => e.security_setting("Windows Firewall", false),
+                    AlertKind::AskToConnect => e.ask_request(&AskRequest {
+                        id: 1,
+                        app: "a".into(),
+                        direction: Direction::In,
+                        remote: "1.1.1.1:1".into(),
+                        host: None,
+                        more_remotes: vec![],
+                        attempts: 1,
+                        first_seen: 0,
+                        last_seen: 0,
+                    }),
+                }
+            };
+            let a = fire(&mut on).unwrap_or_else(|| panic!("{k:?} did not fire"));
+            assert_eq!(a.kind, k);
+            assert_eq!(a.read, k.default_severity() == Severity::Log);
+            assert!(fire(&mut off).is_none(), "{k:?} fired while disabled");
+        }
+    }
+
+    #[test]
+    fn kind_ids_round_trip_and_match_glasswire() {
+        for k in AlertKind::ALL {
+            assert_eq!(AlertKind::from_id(k.id()), Some(k));
+        }
+        assert_eq!(AlertKind::FirstNetworkActivity.id(), 1);
+        assert_eq!(AlertKind::AppInfoChanged.id(), 4);
+        assert_eq!(AlertKind::DataPlan.id(), 7);
+        assert_eq!(AlertKind::InternetAccess.id(), 10);
+        assert_eq!(AlertKind::RdpSession.id(), 16);
+        assert_eq!(human_bytes(1536), "1.5 KB");
+        assert_eq!(human_bytes(10 * 1024 * 1024 * 1024), "10 GB");
+        assert_eq!(human_bytes(12), "12 B");
+    }
+}
