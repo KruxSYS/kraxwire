@@ -31,6 +31,9 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("kraxwire-service runs on Windows only (version {})", kraxwire_core::VERSION);
+    eprintln!(
+        "kraxwire-service runs on Windows only (version {})",
+        kraxwire_core::VERSION
+    );
     std::process::exit(1);
 }

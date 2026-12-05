@@ -57,7 +57,8 @@ fn friendly(e: windows_service::Error, what: &str) -> anyhow::Error {
 }
 
 fn manager(access: ServiceManagerAccess) -> anyhow::Result<ServiceManager> {
-    ServiceManager::local_computer(None::<&str>, access).map_err(|e| friendly(e, "open service manager"))
+    ServiceManager::local_computer(None::<&str>, access)
+        .map_err(|e| friendly(e, "open service manager"))
 }
 
 fn install() -> anyhow::Result<()> {
@@ -83,32 +84,55 @@ fn install() -> anyhow::Result<()> {
         }
         Err(e) => return Err(friendly(e, "create service")),
     };
-    svc.set_description(DESCRIPTION).map_err(|e| friendly(e, "set description"))?;
+    svc.set_description(DESCRIPTION)
+        .map_err(|e| friendly(e, "set description"))?;
     let actions = ServiceFailureActions {
         reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(24 * 3600)),
         reboot_msg: None,
         command: None,
         actions: Some(vec![
-            ServiceAction { action_type: ServiceActionType::Restart, delay: Duration::from_secs(5) },
-            ServiceAction { action_type: ServiceActionType::Restart, delay: Duration::from_secs(30) },
-            ServiceAction { action_type: ServiceActionType::None, delay: Duration::default() },
+            ServiceAction {
+                action_type: ServiceActionType::Restart,
+                delay: Duration::from_secs(5),
+            },
+            ServiceAction {
+                action_type: ServiceActionType::Restart,
+                delay: Duration::from_secs(30),
+            },
+            ServiceAction {
+                action_type: ServiceActionType::None,
+                delay: Duration::default(),
+            },
         ]),
     };
-    svc.update_failure_actions(actions).map_err(|e| friendly(e, "set failure actions"))?;
+    svc.update_failure_actions(actions)
+        .map_err(|e| friendly(e, "set failure actions"))?;
     std::fs::create_dir_all(app::data_dir()).context("create data directory")?;
-    println!("installed {SERVICE_NAME} ({SERVICE_DISPLAY_NAME}) -> {} --service", exe.display());
+    println!(
+        "installed {SERVICE_NAME} ({SERVICE_DISPLAY_NAME}) -> {} --service",
+        exe.display()
+    );
     Ok(())
 }
 
-fn wait_for(svc: &windows_service::service::Service, want: ServiceState, timeout: Duration) -> anyhow::Result<()> {
+fn wait_for(
+    svc: &windows_service::service::Service,
+    want: ServiceState,
+    timeout: Duration,
+) -> anyhow::Result<()> {
     let t0 = Instant::now();
     loop {
-        let st = svc.query_status().map_err(|e| friendly(e, "query status"))?;
+        let st = svc
+            .query_status()
+            .map_err(|e| friendly(e, "query status"))?;
         if st.current_state == want {
             return Ok(());
         }
         if t0.elapsed() > timeout {
-            bail!("timed out waiting for {want:?} (now {:?})", st.current_state);
+            bail!(
+                "timed out waiting for {want:?} (now {:?})",
+                st.current_state
+            );
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -116,7 +140,10 @@ fn wait_for(svc: &windows_service::service::Service, want: ServiceState, timeout
 
 fn uninstall() -> anyhow::Result<()> {
     let mgr = manager(ServiceManagerAccess::CONNECT)?;
-    let svc = match mgr.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE) {
+    let svc = match mgr.open_service(
+        SERVICE_NAME,
+        ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE,
+    ) {
         Ok(s) => s,
         Err(e) if os_code(&e) == Some(ERROR_SERVICE_DOES_NOT_EXIST) => {
             println!("{SERVICE_NAME} is not installed");
@@ -124,7 +151,9 @@ fn uninstall() -> anyhow::Result<()> {
         }
         Err(e) => return Err(friendly(e, "open service")),
     };
-    let st = svc.query_status().map_err(|e| friendly(e, "query status"))?;
+    let st = svc
+        .query_status()
+        .map_err(|e| friendly(e, "query status"))?;
     if st.current_state != ServiceState::Stopped {
         svc.stop().map_err(|e| friendly(e, "stop service"))?;
         wait_for(&svc, ServiceState::Stopped, Duration::from_secs(20))?;
@@ -132,20 +161,32 @@ fn uninstall() -> anyhow::Result<()> {
     }
     // M7 adds: remove every WFP filter, the sublayer and the provider here.
     svc.delete().map_err(|e| friendly(e, "delete service"))?;
-    println!("uninstalled {SERVICE_NAME} (data in {} kept)", app::data_dir().display());
+    println!(
+        "uninstalled {SERVICE_NAME} (data in {} kept)",
+        app::data_dir().display()
+    );
     Ok(())
 }
 
 fn start() -> anyhow::Result<()> {
     let mgr = manager(ServiceManagerAccess::CONNECT)?;
     let svc = mgr
-        .open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS | ServiceAccess::START)
+        .open_service(
+            SERVICE_NAME,
+            ServiceAccess::QUERY_STATUS | ServiceAccess::START,
+        )
         .map_err(|e| friendly(e, "open service (is it installed?)"))?;
-    if svc.query_status().map_err(|e| friendly(e, "query status"))?.current_state == ServiceState::Running {
+    if svc
+        .query_status()
+        .map_err(|e| friendly(e, "query status"))?
+        .current_state
+        == ServiceState::Running
+    {
         println!("{SERVICE_NAME} is already running");
         return Ok(());
     }
-    svc.start(&[] as &[&OsStr]).map_err(|e| friendly(e, "start service"))?;
+    svc.start(&[] as &[&OsStr])
+        .map_err(|e| friendly(e, "start service"))?;
     wait_for(&svc, ServiceState::Running, Duration::from_secs(20))?;
     println!("started {SERVICE_NAME}");
     Ok(())
@@ -154,9 +195,17 @@ fn start() -> anyhow::Result<()> {
 fn stop() -> anyhow::Result<()> {
     let mgr = manager(ServiceManagerAccess::CONNECT)?;
     let svc = mgr
-        .open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS | ServiceAccess::STOP)
+        .open_service(
+            SERVICE_NAME,
+            ServiceAccess::QUERY_STATUS | ServiceAccess::STOP,
+        )
         .map_err(|e| friendly(e, "open service (is it installed?)"))?;
-    if svc.query_status().map_err(|e| friendly(e, "query status"))?.current_state == ServiceState::Stopped {
+    if svc
+        .query_status()
+        .map_err(|e| friendly(e, "query status"))?
+        .current_state
+        == ServiceState::Stopped
+    {
         println!("{SERVICE_NAME} is already stopped");
         return Ok(());
     }
@@ -170,8 +219,13 @@ fn status() -> anyhow::Result<()> {
     let mgr = manager(ServiceManagerAccess::CONNECT)?;
     match mgr.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS) {
         Ok(svc) => {
-            let st = svc.query_status().map_err(|e| friendly(e, "query status"))?;
-            println!("{SERVICE_NAME}: {:?} (pid {:?})", st.current_state, st.process_id);
+            let st = svc
+                .query_status()
+                .map_err(|e| friendly(e, "query status"))?;
+            println!(
+                "{SERVICE_NAME}: {:?} (pid {:?})",
+                st.current_state, st.process_id
+            );
             if st.current_state != ServiceState::Running {
                 return Ok(());
             }
@@ -182,7 +236,8 @@ fn status() -> anyhow::Result<()> {
         }
         Err(e) => return Err(friendly(e, "open service")),
     }
-    let pipe = kraxwire_win::pipe::connect(PipeKind::View.pipe_name()).context("connect to view pipe")?;
+    let pipe =
+        kraxwire_win::pipe::connect(PipeKind::View.pipe_name()).context("connect to view pipe")?;
     let mut c = Client::handshake(pipe, "kraxwire-service", VERSION)?;
     match c.request(Request::GetStatus)? {
         Response::Status(s) => println!(

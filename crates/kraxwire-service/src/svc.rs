@@ -50,11 +50,19 @@ fn run() -> anyhow::Result<()> {
         _ => ServiceControlHandlerResult::NotImplemented,
     };
     let handle = service_control_handler::register(SERVICE_NAME, handler)?;
-    handle.set_service_status(status(ServiceState::StartPending, ServiceControlAccept::empty(), 0))?;
+    handle.set_service_status(status(
+        ServiceState::StartPending,
+        ServiceControlAccept::empty(),
+        0,
+    ))?;
     let app = match App::start() {
         Ok(a) => a,
         Err(e) => {
-            handle.set_service_status(status(ServiceState::Stopped, ServiceControlAccept::empty(), 1))?;
+            handle.set_service_status(status(
+                ServiceState::Stopped,
+                ServiceControlAccept::empty(),
+                1,
+            ))?;
             return Err(e);
         }
     };
@@ -64,8 +72,16 @@ fn run() -> anyhow::Result<()> {
         0,
     ))?;
     let _ = rx.recv();
-    handle.set_service_status(status(ServiceState::StopPending, ServiceControlAccept::empty(), 0))?;
+    handle.set_service_status(status(
+        ServiceState::StopPending,
+        ServiceControlAccept::empty(),
+        0,
+    ))?;
     app.stop();
-    handle.set_service_status(status(ServiceState::Stopped, ServiceControlAccept::empty(), 0))?;
+    handle.set_service_status(status(
+        ServiceState::Stopped,
+        ServiceControlAccept::empty(),
+        0,
+    ))?;
     Ok(())
 }

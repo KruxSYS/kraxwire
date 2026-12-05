@@ -38,21 +38,47 @@ impl KraxApp {
             None if cc.gl.is_some() => "glow (OpenGL)".to_string(),
             None => renderer.to_string(),
         };
-        KraxApp { backend, tab: Tab::Graph, renderer, notice: None }
+        KraxApp {
+            backend,
+            tab: Tab::Graph,
+            renderer,
+            notice: None,
+        }
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            ui.label(RichText::new("KRAXWIRE").size(20.0).strong().color(theme::ACCENT));
+            ui.label(
+                RichText::new("KRAXWIRE")
+                    .size(20.0)
+                    .strong()
+                    .color(theme::ACCENT),
+            );
             ui.add_space(24.0);
-            for (tab, label) in [(Tab::Graph, "Graph"), (Tab::Usage, "Usage"), (Tab::Firewall, "Firewall"), (Tab::Alerts, "Alerts")] {
+            for (tab, label) in [
+                (Tab::Graph, "Graph"),
+                (Tab::Usage, "Usage"),
+                (Tab::Firewall, "Firewall"),
+                (Tab::Alerts, "Alerts"),
+            ] {
                 let selected = self.tab == tab;
-                let text = RichText::new(label).size(15.0).color(if selected { theme::TEXT } else { theme::TEXT_DIM });
-                let resp = ui.add(egui::Button::new(text).frame(false).min_size(Vec2::new(88.0, 40.0)));
+                let text = RichText::new(label).size(15.0).color(if selected {
+                    theme::TEXT
+                } else {
+                    theme::TEXT_DIM
+                });
+                let resp = ui.add(
+                    egui::Button::new(text)
+                        .frame(false)
+                        .min_size(Vec2::new(88.0, 40.0)),
+                );
                 if selected {
                     let r = resp.rect;
-                    ui.painter().line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(3.0, theme::ACCENT));
+                    ui.painter().line_segment(
+                        [r.left_bottom(), r.right_bottom()],
+                        Stroke::new(3.0, theme::ACCENT),
+                    );
                 }
                 if resp.clicked() {
                     self.tab = tab;
@@ -62,8 +88,16 @@ impl KraxApp {
                 ui.add_space(8.0);
                 let (txt, col) = match self.backend.conn() {
                     Conn::Connected(s) => (
-                        format!("Firewall {} \u{00b7} {:?}", if s.firewall_enabled { "on" } else { "off" }, s.mode),
-                        if s.firewall_enabled { theme::ACCENT } else { theme::TEXT_DIM },
+                        format!(
+                            "Firewall {} \u{00b7} {:?}",
+                            if s.firewall_enabled { "on" } else { "off" },
+                            s.mode
+                        ),
+                        if s.firewall_enabled {
+                            theme::ACCENT
+                        } else {
+                            theme::TEXT_DIM
+                        },
                     ),
                     Conn::Demo => ("Demo mode".to_string(), theme::OUTGOING),
                     _ => ("Service offline".to_string(), theme::DANGER),
@@ -123,23 +157,33 @@ impl KraxApp {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(format!(
-                    "{} \u{00b7} {}",
-                    self.renderer,
-                    if self.backend.elevated { "administrator" } else { "standard user" }
-                ))
-                .color(theme::TEXT_DIM));
+                ui.label(
+                    RichText::new(format!(
+                        "{} \u{00b7} {}",
+                        self.renderer,
+                        if self.backend.elevated {
+                            "administrator"
+                        } else {
+                            "standard user"
+                        }
+                    ))
+                    .color(theme::TEXT_DIM),
+                );
             });
         });
     }
 
     fn placeholder_graph(&self, ui: &mut egui::Ui) {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 260.0), Sense::hover());
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 260.0), Sense::hover());
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 3.0, theme::PANEL);
         for i in 1..4 {
             let y = rect.top() + rect.height() * i as f32 / 4.0;
-            p.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], Stroke::new(1.0, theme::LINE));
+            p.line_segment(
+                [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+                Stroke::new(1.0, theme::LINE),
+            );
         }
         // Static demo shape so the theme colours can be judged; real data arrives in M9.
         let n = 120;
@@ -155,13 +199,40 @@ impl KraxApp {
         };
         let incoming = pts(0.8, 0.0);
         for w in incoming.windows(2) {
-            let quad = vec![w[0], w[1], egui::pos2(w[1].x, rect.bottom()), egui::pos2(w[0].x, rect.bottom())];
-            p.add(egui::Shape::convex_polygon(quad, theme::INCOMING.gamma_multiply(0.35), Stroke::NONE));
+            let quad = vec![
+                w[0],
+                w[1],
+                egui::pos2(w[1].x, rect.bottom()),
+                egui::pos2(w[0].x, rect.bottom()),
+            ];
+            p.add(egui::Shape::convex_polygon(
+                quad,
+                theme::INCOMING.gamma_multiply(0.35),
+                Stroke::NONE,
+            ));
         }
-        p.add(egui::Shape::line(incoming, Stroke::new(1.5, theme::INCOMING)));
-        p.add(egui::Shape::line(pts(0.35, 1.7), Stroke::new(1.5, theme::OUTGOING)));
-        p.text(rect.left_top() + Vec2::new(8.0, 6.0), egui::Align2::LEFT_TOP, "\u{2193} Incoming", egui::FontId::proportional(13.0), theme::INCOMING);
-        p.text(rect.left_top() + Vec2::new(100.0, 6.0), egui::Align2::LEFT_TOP, "\u{2191} Outgoing", egui::FontId::proportional(13.0), theme::OUTGOING);
+        p.add(egui::Shape::line(
+            incoming,
+            Stroke::new(1.5, theme::INCOMING),
+        ));
+        p.add(egui::Shape::line(
+            pts(0.35, 1.7),
+            Stroke::new(1.5, theme::OUTGOING),
+        ));
+        p.text(
+            rect.left_top() + Vec2::new(8.0, 6.0),
+            egui::Align2::LEFT_TOP,
+            "\u{2193} Incoming",
+            egui::FontId::proportional(13.0),
+            theme::INCOMING,
+        );
+        p.text(
+            rect.left_top() + Vec2::new(100.0, 6.0),
+            egui::Align2::LEFT_TOP,
+            "\u{2191} Outgoing",
+            egui::FontId::proportional(13.0),
+            theme::OUTGOING,
+        );
     }
 }
 
@@ -188,17 +259,25 @@ impl eframe::App for KraxApp {
                 match self.tab {
                     Tab::Graph => {
                         ui.heading("Graph");
-                        ui.label(RichText::new("5 min \u{00b7} 3 h \u{00b7} 24 h \u{00b7} Week").color(theme::TEXT_DIM));
+                        ui.label(
+                            RichText::new("5 min \u{00b7} 3 h \u{00b7} 24 h \u{00b7} Week")
+                                .color(theme::TEXT_DIM),
+                        );
                         ui.add_space(8.0);
                         self.placeholder_graph(ui);
                     }
                     Tab::Usage => {
                         ui.heading("Usage");
-                        ui.label(RichText::new("Usage history arrives in M9.").color(theme::TEXT_DIM));
+                        ui.label(
+                            RichText::new("Usage history arrives in M9.").color(theme::TEXT_DIM),
+                        );
                     }
                     Tab::Firewall => {
                         ui.heading("Firewall");
-                        ui.label(RichText::new("Firewall modes and per-app rules arrive in M7/M9.").color(theme::TEXT_DIM));
+                        ui.label(
+                            RichText::new("Firewall modes and per-app rules arrive in M7/M9.")
+                                .color(theme::TEXT_DIM),
+                        );
                     }
                     Tab::Alerts => {
                         ui.heading("Alerts");
@@ -207,10 +286,13 @@ impl eframe::App for KraxApp {
                 }
             });
         });
-        egui::Frame::new().fill(theme::TOPBAR).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            self.status_bar(ui);
-        });
+        egui::Frame::new()
+            .fill(theme::TOPBAR)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.status_bar(ui);
+            });
     }
 }
 
@@ -224,7 +306,11 @@ fn run(demo: bool, renderer: eframe::Renderer) -> eframe::Result {
         ..Default::default()
     };
     let name = format!("{renderer:?}").to_lowercase();
-    eframe::run_native("Kraxwire", options, Box::new(move |cc| Ok(Box::new(KraxApp::new(cc, demo, &name)))))
+    eframe::run_native(
+        "Kraxwire",
+        options,
+        Box::new(move |cc| Ok(Box::new(KraxApp::new(cc, demo, &name)))),
+    )
 }
 
 fn main() {
@@ -243,7 +329,11 @@ fn main() {
     };
     if let Err(e) = run(demo, first) {
         // Fall back to the other renderer when the graphics context cannot be created.
-        let second = if first == eframe::Renderer::Wgpu { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
+        let second = if first == eframe::Renderer::Wgpu {
+            eframe::Renderer::Glow
+        } else {
+            eframe::Renderer::Wgpu
+        };
         eprintln!("renderer {first:?} failed ({e}); retrying with {second:?}");
         if let Err(e) = run(demo, second) {
             eprintln!("could not start the GUI: {e}");

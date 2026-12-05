@@ -30,7 +30,12 @@ pub fn apply(ctx: &egui::Context) {
     v.hyperlink_color = OUTGOING;
     v.window_stroke = Stroke::new(1.0, LINE);
     let r = CornerRadius::same(3);
-    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
+    for w in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+    ] {
         w.corner_radius = r;
     }
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);

@@ -57,15 +57,41 @@ impl ScaleSpec {
 }
 
 impl GraphScale {
-    pub const ALL: [GraphScale; 5] = [GraphScale::Min5, GraphScale::Hours3, GraphScale::Hours24, GraphScale::Week, GraphScale::Month];
+    pub const ALL: [GraphScale; 5] = [
+        GraphScale::Min5,
+        GraphScale::Hours3,
+        GraphScale::Hours24,
+        GraphScale::Week,
+        GraphScale::Month,
+    ];
 
     pub fn spec(self) -> ScaleSpec {
         match self {
-            GraphScale::Min5 => ScaleSpec { span: 5 * MINUTE, bucket: 1, tier: Tier::Live },
-            GraphScale::Hours3 => ScaleSpec { span: 3 * HOUR, bucket: MINUTE, tier: Tier::Minute },
-            GraphScale::Hours24 => ScaleSpec { span: DAY, bucket: 5 * MINUTE, tier: Tier::Minute },
-            GraphScale::Week => ScaleSpec { span: 7 * DAY, bucket: HOUR, tier: Tier::Hour },
-            GraphScale::Month => ScaleSpec { span: 30 * DAY, bucket: 6 * HOUR, tier: Tier::Hour },
+            GraphScale::Min5 => ScaleSpec {
+                span: 5 * MINUTE,
+                bucket: 1,
+                tier: Tier::Live,
+            },
+            GraphScale::Hours3 => ScaleSpec {
+                span: 3 * HOUR,
+                bucket: MINUTE,
+                tier: Tier::Minute,
+            },
+            GraphScale::Hours24 => ScaleSpec {
+                span: DAY,
+                bucket: 5 * MINUTE,
+                tier: Tier::Minute,
+            },
+            GraphScale::Week => ScaleSpec {
+                span: 7 * DAY,
+                bucket: HOUR,
+                tier: Tier::Hour,
+            },
+            GraphScale::Month => ScaleSpec {
+                span: 30 * DAY,
+                bucket: 6 * HOUR,
+                tier: Tier::Hour,
+            },
         }
     }
 
@@ -88,7 +114,9 @@ impl GraphFilter {
     pub fn matches(&self, k: &RowKey) -> bool {
         self.app.as_ref().is_none_or(|a| *a == k.app)
             && self.host.as_ref().is_none_or(|h| *h == k.host)
-            && self.traffic_type.is_none_or(|t| classify(k.proto, k.rport) == t)
+            && self
+                .traffic_type
+                .is_none_or(|t| classify(k.proto, k.rport) == t)
     }
 }
 
@@ -107,7 +135,11 @@ pub struct GraphPoint {
 pub const TOP_APPS: usize = 5;
 
 fn top_apps(map: HashMap<String, (u64, u64)>) -> (Vec<(String, u64, u64)>, u32) {
-    let mut v: Vec<_> = map.into_iter().filter(|(_, (i, o))| i + o > 0).map(|(a, (i, o))| (a, i, o)).collect();
+    let mut v: Vec<_> = map
+        .into_iter()
+        .filter(|(_, (i, o))| i + o > 0)
+        .map(|(a, (i, o))| (a, i, o))
+        .collect();
     v.sort_by(|a, b| (b.1 + b.2).cmp(&(a.1 + a.2)).then_with(|| a.0.cmp(&b.0)));
     let more = v.len().saturating_sub(TOP_APPS) as u32;
     v.truncate(TOP_APPS);
@@ -116,12 +148,18 @@ fn top_apps(map: HashMap<String, (u64, u64)>) -> (Vec<(String, u64, u64)>, u32) 
 
 /// Bucket `rows` for `scale`, ending at `end` (the bucket containing `end` is the last one).
 /// Rows outside the window are ignored; coarser rows fall into the bucket holding their start.
-pub fn graph_points(rows: &[Row], end: i64, scale: GraphScale, filter: &GraphFilter) -> Vec<GraphPoint> {
+pub fn graph_points(
+    rows: &[Row],
+    end: i64,
+    scale: GraphScale,
+    filter: &GraphFilter,
+) -> Vec<GraphPoint> {
     let spec = scale.spec();
     let n = spec.buckets();
     let last = floor_to(end, spec.bucket);
     let first = last - (n as i64 - 1) * spec.bucket;
-    let mut acc: Vec<(u64, u64, HashMap<String, (u64, u64)>)> = (0..n).map(|_| (0, 0, HashMap::new())).collect();
+    type Bucket = (u64, u64, HashMap<String, (u64, u64)>);
+    let mut acc: Vec<Bucket> = (0..n).map(|_| (0, 0, HashMap::new())).collect();
     for r in rows {
         if r.ts < first || r.ts >= last + spec.bucket || !filter.matches(&r.key) {
             continue;
@@ -138,7 +176,13 @@ pub fn graph_points(rows: &[Row], end: i64, scale: GraphScale, filter: &GraphFil
         .enumerate()
         .map(|(i, (bin, bout, apps))| {
             let (top, more) = top_apps(apps);
-            GraphPoint { ts: first + i as i64 * spec.bucket, bytes_in: bin, bytes_out: bout, top_apps: top, more_apps: more }
+            GraphPoint {
+                ts: first + i as i64 * spec.bucket,
+                bytes_in: bin,
+                bytes_out: bout,
+                top_apps: top,
+                more_apps: more,
+            }
         })
         .collect()
 }
@@ -151,7 +195,14 @@ pub fn rollup(rows: &[Row], step: i64) -> Vec<Row> {
         e.0 += r.bytes_in;
         e.1 += r.bytes_out;
     }
-    m.into_iter().map(|((ts, key), (i, o))| Row { ts, key, bytes_in: i, bytes_out: o }).collect()
+    m.into_iter()
+        .map(|((ts, key), (i, o))| Row {
+            ts,
+            key,
+            bytes_in: i,
+            bytes_out: o,
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------------------------------------
@@ -220,12 +271,18 @@ pub struct UsageResult {
 /// Summarise rows for a usage query (rows outside `[from, to)` are ignored).
 pub fn usage_from_rows(rows: &[Row], q: &UsageQuery) -> UsageResult {
     let mut groups: HashMap<String, (u64, u64)> = HashMap::new();
-    let mut res = UsageResult { from: q.from, to: q.to, ..Default::default() };
+    let mut res = UsageResult {
+        from: q.from,
+        to: q.to,
+        ..Default::default()
+    };
     for r in rows {
         if r.ts < q.from || r.ts >= q.to {
             continue;
         }
-        if q.app.as_ref().is_some_and(|a| *a != r.key.app) || !q.net.accepts(classify_str(&r.key.host)) {
+        if q.app.as_ref().is_some_and(|a| *a != r.key.app)
+            || !q.net.accepts(classify_str(&r.key.host))
+        {
             continue;
         }
         let (i, o) = q.direction.pick(r.bytes_in, r.bytes_out);
@@ -243,8 +300,20 @@ pub fn usage_from_rows(rows: &[Row], q: &UsageQuery) -> UsageResult {
         e.0 += i;
         e.1 += o;
     }
-    res.entries = groups.into_iter().map(|(key, (i, o))| UsageEntry { key, label: None, bytes_in: i, bytes_out: o }).collect();
-    res.entries.sort_by(|a, b| (b.bytes_in + b.bytes_out).cmp(&(a.bytes_in + a.bytes_out)).then_with(|| a.key.cmp(&b.key)));
+    res.entries = groups
+        .into_iter()
+        .map(|(key, (i, o))| UsageEntry {
+            key,
+            label: None,
+            bytes_in: i,
+            bytes_out: o,
+        })
+        .collect();
+    res.entries.sort_by(|a, b| {
+        (b.bytes_in + b.bytes_out)
+            .cmp(&(a.bytes_in + a.bytes_out))
+            .then_with(|| a.key.cmp(&b.key))
+    });
     res
 }
 
@@ -268,7 +337,10 @@ pub struct LiveRing {
 
 impl LiveRing {
     pub fn new(cap_seconds: usize) -> LiveRing {
-        LiveRing { slots: vec![None; cap_seconds.max(1)], newest: i64::MIN }
+        LiveRing {
+            slots: vec![None; cap_seconds.max(1)],
+            newest: i64::MIN,
+        }
     }
 
     fn cap(&self) -> i64 {
@@ -283,7 +355,10 @@ impl LiveRing {
         let idx = ts.rem_euclid(self.cap()) as usize;
         let slot = self.slots[idx].get_or_insert_with(Slot::default);
         if slot.ts != ts {
-            *slot = Slot { ts, rows: HashMap::new() };
+            *slot = Slot {
+                ts,
+                rows: HashMap::new(),
+            };
         }
         let e = slot.rows.entry(key.clone()).or_default();
         e.0 += bytes_in;
@@ -295,7 +370,12 @@ impl LiveRing {
         let mut out = Vec::new();
         for s in self.slots.iter().flatten() {
             if s.ts >= from && s.ts < to && s.ts > self.newest - self.cap() {
-                out.extend(s.rows.iter().map(|(k, (i, o))| Row { ts: s.ts, key: k.clone(), bytes_in: *i, bytes_out: *o }));
+                out.extend(s.rows.iter().map(|(k, (i, o))| Row {
+                    ts: s.ts,
+                    key: k.clone(),
+                    bytes_in: *i,
+                    bytes_out: *o,
+                }));
             }
         }
         out.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.key.cmp(&b.key)));
@@ -315,7 +395,12 @@ impl LiveRing {
         }
         let mut per_app: Vec<_> = apps.into_iter().map(|(a, (i, o))| (a, i, o)).collect();
         per_app.sort_by(|a, b| (b.1 + b.2).cmp(&(a.1 + a.2)).then_with(|| a.0.cmp(&b.0)));
-        LiveSample { ts, total_in: ti, total_out: to, per_app }
+        LiveSample {
+            ts,
+            total_in: ti,
+            total_out: to,
+            per_app,
+        }
     }
 }
 
@@ -327,7 +412,10 @@ pub struct MinuteAccumulator {
 
 impl MinuteAccumulator {
     pub fn add(&mut self, ts: i64, key: &RowKey, bytes_in: u64, bytes_out: u64) {
-        let e = self.rows.entry((floor_to(ts, MINUTE), key.clone())).or_default();
+        let e = self
+            .rows
+            .entry((floor_to(ts, MINUTE), key.clone()))
+            .or_default();
         e.0 += bytes_in;
         e.1 += bytes_out;
     }
@@ -336,8 +424,16 @@ impl MinuteAccumulator {
     }
     /// Take everything accumulated so far.
     pub fn drain(&mut self) -> Vec<Row> {
-        let mut v: Vec<Row> =
-            self.rows.drain().map(|((ts, key), (i, o))| Row { ts, key, bytes_in: i, bytes_out: o }).collect();
+        let mut v: Vec<Row> = self
+            .rows
+            .drain()
+            .map(|((ts, key), (i, o))| Row {
+                ts,
+                key,
+                bytes_in: i,
+                bytes_out: o,
+            })
+            .collect();
         v.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.key.cmp(&b.key)));
         v
     }
@@ -352,7 +448,10 @@ pub struct Aggregator {
 
 impl Aggregator {
     pub fn new(ring_seconds: usize) -> Aggregator {
-        Aggregator { ring: LiveRing::new(ring_seconds), minutes: MinuteAccumulator::default() }
+        Aggregator {
+            ring: LiveRing::new(ring_seconds),
+            minutes: MinuteAccumulator::default(),
+        }
     }
     pub fn add(&mut self, ts: i64, key: &RowKey, bytes_in: u64, bytes_out: u64) {
         if bytes_in == 0 && bytes_out == 0 {
@@ -390,7 +489,7 @@ pub(crate) mod tests {
                 x ^= x << 13;
                 x ^= x >> 7;
                 x ^= x << 17;
-                if x % 3 == 0 {
+                if x.is_multiple_of(3) {
                     out.push((t, k.clone(), x % 5000, (x >> 20) % 700));
                 }
             }
@@ -399,7 +498,8 @@ pub(crate) mod tests {
     }
 
     fn sum(rows: &[Row]) -> (u64, u64) {
-        rows.iter().fold((0, 0), |a, r| (a.0 + r.bytes_in, a.1 + r.bytes_out))
+        rows.iter()
+            .fold((0, 0), |a, r| (a.0 + r.bytes_in, a.1 + r.bytes_out))
     }
 
     #[test]
@@ -422,7 +522,11 @@ pub(crate) mod tests {
         assert_eq!(sum(&minutes), (ti, to));
         assert_eq!(sum(&hours), (ti, to));
         assert_eq!(sum(&days), (ti, to));
-        assert_eq!(rollup(&minutes, DAY), days, "minute→day equals minute→hour→day");
+        assert_eq!(
+            rollup(&minutes, DAY),
+            days,
+            "minute→day equals minute→hour→day"
+        );
         // every individual hour bucket equals the sum of its seconds
         for h in &hours {
             let (i, o) = s
@@ -431,18 +535,42 @@ pub(crate) mod tests {
                 .fold((0, 0), |a, x| (a.0 + x.2, a.1 + x.3));
             assert_eq!((h.bytes_in, h.bytes_out), (i, o));
         }
-        assert_eq!(days.iter().map(|r| r.ts).collect::<std::collections::BTreeSet<_>>().len(), 2);
+        assert_eq!(
+            days.iter()
+                .map(|r| r.ts)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            2
+        );
     }
 
     #[test]
     fn g2_scale_specs_match_glasswire() {
-        let names: Vec<_> = GraphScale::ALL.iter().filter(|s| s.is_glasswire_scale()).collect();
-        assert_eq!(names, vec![&GraphScale::Min5, &GraphScale::Hours3, &GraphScale::Hours24, &GraphScale::Week]);
+        let names: Vec<_> = GraphScale::ALL
+            .iter()
+            .filter(|s| s.is_glasswire_scale())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                &GraphScale::Min5,
+                &GraphScale::Hours3,
+                &GraphScale::Hours24,
+                &GraphScale::Week
+            ]
+        );
         for s in GraphScale::ALL {
             let sp = s.spec();
             assert_eq!(sp.span % sp.bucket, 0, "{s:?}");
-            assert!(sp.buckets() >= 100 && sp.buckets() <= 400, "{s:?} has {} points", sp.buckets());
-            assert!(sp.bucket >= sp.tier.step(), "{s:?} bucket finer than its tier");
+            assert!(
+                sp.buckets() >= 100 && sp.buckets() <= 400,
+                "{s:?} has {} points",
+                sp.buckets()
+            );
+            assert!(
+                sp.bucket >= sp.tier.step(),
+                "{s:?} bucket finer than its tier"
+            );
         }
     }
 
@@ -456,17 +584,36 @@ pub(crate) mod tests {
             let first = last - (sp.buckets() as i64 - 1) * sp.bucket;
             let mut rows = Vec::new();
             for i in 0..sp.buckets() as i64 {
-                rows.push(Row { ts: first + i * sp.bucket, key: key("a", "8.8.8.8", Proto::Tcp, 443), bytes_in: i as u64, bytes_out: 1 });
+                rows.push(Row {
+                    ts: first + i * sp.bucket,
+                    key: key("a", "8.8.8.8", Proto::Tcp, 443),
+                    bytes_in: i as u64,
+                    bytes_out: 1,
+                });
             }
-            rows.push(Row { ts: first - 1, key: key("a", "8.8.8.8", Proto::Tcp, 443), bytes_in: 999, bytes_out: 999 });
-            rows.push(Row { ts: last + sp.bucket, key: key("a", "8.8.8.8", Proto::Tcp, 443), bytes_in: 999, bytes_out: 999 });
+            rows.push(Row {
+                ts: first - 1,
+                key: key("a", "8.8.8.8", Proto::Tcp, 443),
+                bytes_in: 999,
+                bytes_out: 999,
+            });
+            rows.push(Row {
+                ts: last + sp.bucket,
+                key: key("a", "8.8.8.8", Proto::Tcp, 443),
+                bytes_in: 999,
+                bytes_out: 999,
+            });
             let pts = graph_points(&rows, end, scale, &GraphFilter::default());
             assert_eq!(pts.len(), sp.buckets(), "{scale:?}");
             assert_eq!(pts.first().unwrap().ts, first);
             assert_eq!(pts.last().unwrap().ts, last);
             assert!(pts.last().unwrap().ts <= end && end < pts.last().unwrap().ts + sp.bucket);
             for (i, p) in pts.iter().enumerate() {
-                assert_eq!((p.bytes_in, p.bytes_out), (i as u64, 1), "{scale:?} bucket {i}");
+                assert_eq!(
+                    (p.bytes_in, p.bytes_out),
+                    (i as u64, 1),
+                    "{scale:?} bucket {i}"
+                );
                 assert_eq!(p.ts - first, i as i64 * sp.bucket);
             }
         }
@@ -475,8 +622,14 @@ pub(crate) mod tests {
     #[test]
     fn g2_coarse_rows_fill_the_bucket_holding_their_start() {
         // 3 h scale (1-minute buckets) fed with second rows: 60 seconds collapse into one point
-        let rows: Vec<Row> =
-            (0..120).map(|s| Row { ts: T0 + s, key: key("a", "1.1.1.1", Proto::Tcp, 443), bytes_in: 1, bytes_out: 0 }).collect();
+        let rows: Vec<Row> = (0..120)
+            .map(|s| Row {
+                ts: T0 + s,
+                key: key("a", "1.1.1.1", Proto::Tcp, 443),
+                bytes_in: 1,
+                bytes_out: 0,
+            })
+            .collect();
         let pts = graph_points(&rows, T0 + 119, GraphScale::Hours3, &GraphFilter::default());
         let n = pts.len();
         assert_eq!(pts[n - 1].bytes_in, 60);
@@ -487,9 +640,24 @@ pub(crate) mod tests {
     #[test]
     fn g3_g4_g5_graph_filters() {
         let rows = vec![
-            Row { ts: T0, key: key("a", "8.8.8.8", Proto::Udp, 53), bytes_in: 10, bytes_out: 1 },
-            Row { ts: T0, key: key("a", "1.1.1.1", Proto::Tcp, 443), bytes_in: 20, bytes_out: 2 },
-            Row { ts: T0, key: key("b", "1.1.1.1", Proto::Tcp, 443), bytes_in: 40, bytes_out: 4 },
+            Row {
+                ts: T0,
+                key: key("a", "8.8.8.8", Proto::Udp, 53),
+                bytes_in: 10,
+                bytes_out: 1,
+            },
+            Row {
+                ts: T0,
+                key: key("a", "1.1.1.1", Proto::Tcp, 443),
+                bytes_in: 20,
+                bytes_out: 2,
+            },
+            Row {
+                ts: T0,
+                key: key("b", "1.1.1.1", Proto::Tcp, 443),
+                bytes_in: 40,
+                bytes_out: 4,
+            },
         ];
         let at = |f: GraphFilter| {
             let p = graph_points(&rows, T0, GraphScale::Min5, &f);
@@ -497,20 +665,53 @@ pub(crate) mod tests {
             (l.bytes_in, l.bytes_out)
         };
         assert_eq!(at(GraphFilter::default()), (70, 7));
-        assert_eq!(at(GraphFilter { app: Some("a".into()), ..Default::default() }), (30, 3));
-        assert_eq!(at(GraphFilter { host: Some("1.1.1.1".into()), ..Default::default() }), (60, 6));
-        assert_eq!(at(GraphFilter { traffic_type: Some(TrafficType::Dns), ..Default::default() }), (10, 1));
         assert_eq!(
-            at(GraphFilter { app: Some("b".into()), traffic_type: Some(TrafficType::Https), host: Some("1.1.1.1".into()) }),
+            at(GraphFilter {
+                app: Some("a".into()),
+                ..Default::default()
+            }),
+            (30, 3)
+        );
+        assert_eq!(
+            at(GraphFilter {
+                host: Some("1.1.1.1".into()),
+                ..Default::default()
+            }),
+            (60, 6)
+        );
+        assert_eq!(
+            at(GraphFilter {
+                traffic_type: Some(TrafficType::Dns),
+                ..Default::default()
+            }),
+            (10, 1)
+        );
+        assert_eq!(
+            at(GraphFilter {
+                app: Some("b".into()),
+                traffic_type: Some(TrafficType::Https),
+                host: Some("1.1.1.1".into())
+            }),
             (40, 4)
         );
-        assert_eq!(at(GraphFilter { app: Some("zzz".into()), ..Default::default() }), (0, 0));
+        assert_eq!(
+            at(GraphFilter {
+                app: Some("zzz".into()),
+                ..Default::default()
+            }),
+            (0, 0)
+        );
     }
 
     #[test]
     fn g8_hover_lists_top_apps_and_more_count() {
         let rows: Vec<Row> = (0..8)
-            .map(|i| Row { ts: T0, key: key(&format!("app{i}"), "8.8.8.8", Proto::Tcp, 443), bytes_in: (i + 1) * 100, bytes_out: 0 })
+            .map(|i| Row {
+                ts: T0,
+                key: key(&format!("app{i}"), "8.8.8.8", Proto::Tcp, 443),
+                bytes_in: (i + 1) * 100,
+                bytes_out: 0,
+            })
             .collect();
         let p = graph_points(&rows, T0, GraphScale::Min5, &GraphFilter::default());
         let l = p.last().unwrap();
@@ -531,7 +732,10 @@ pub(crate) mod tests {
         ring.add(T0, &k2, 500, 0);
         let s = ring.sample(T0);
         assert_eq!((s.total_in, s.total_out), (650, 15));
-        assert_eq!(s.per_app, vec![("edge".into(), 500, 0), ("curl".into(), 150, 15)]);
+        assert_eq!(
+            s.per_app,
+            vec![("edge".into(), 500, 0), ("curl".into(), 150, 15)]
+        );
         // 300 s later the slot is reused and the old second is gone
         ring.add(T0 + 300, &k1, 1, 1);
         assert_eq!(ring.sample(T0).total_in, 0);
@@ -558,19 +762,52 @@ pub(crate) mod tests {
     #[test]
     fn u4_u5_u6_usage_grouping_and_filters() {
         let rows = vec![
-            Row { ts: T0, key: key("a", "8.8.8.8", Proto::Udp, 53), bytes_in: 10, bytes_out: 1 },
-            Row { ts: T0 + 1, key: key("a", "93.1.1.1", Proto::Tcp, 443), bytes_in: 100, bytes_out: 20 },
-            Row { ts: T0 + 2, key: key("b", "192.168.1.5", Proto::Tcp, 445), bytes_in: 1000, bytes_out: 300 },
-            Row { ts: T0 + 3600, key: key("b", "93.1.1.1", Proto::Tcp, 443), bytes_in: 7, bytes_out: 7 },
+            Row {
+                ts: T0,
+                key: key("a", "8.8.8.8", Proto::Udp, 53),
+                bytes_in: 10,
+                bytes_out: 1,
+            },
+            Row {
+                ts: T0 + 1,
+                key: key("a", "93.1.1.1", Proto::Tcp, 443),
+                bytes_in: 100,
+                bytes_out: 20,
+            },
+            Row {
+                ts: T0 + 2,
+                key: key("b", "192.168.1.5", Proto::Tcp, 445),
+                bytes_in: 1000,
+                bytes_out: 300,
+            },
+            Row {
+                ts: T0 + 3600,
+                key: key("b", "93.1.1.1", Proto::Tcp, 443),
+                bytes_in: 7,
+                bytes_out: 7,
+            },
         ];
-        let q = |group, direction, net| UsageQuery { from: T0, to: T0 + 3600, group, direction, net, app: None };
+        let q = |group, direction, net| UsageQuery {
+            from: T0,
+            to: T0 + 3600,
+            group,
+            direction,
+            net,
+            app: None,
+        };
         let r = usage_from_rows(&rows, &q(UsageGroup::App, DirFilter::Both, NetFilter::Both));
         assert_eq!((r.total_in, r.total_out), (1110, 321));
-        assert_eq!(r.entries.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), vec!["b", "a"]);
+        assert_eq!(
+            r.entries.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(),
+            vec!["b", "a"]
+        );
         let r = usage_from_rows(&rows, &q(UsageGroup::Host, DirFilter::Both, NetFilter::Wan));
         assert_eq!((r.total_in, r.total_out), (110, 21));
         assert_eq!(r.entries[0].key, "93.1.1.1");
-        let r = usage_from_rows(&rows, &q(UsageGroup::TrafficType, DirFilter::Out, NetFilter::Both));
+        let r = usage_from_rows(
+            &rows,
+            &q(UsageGroup::TrafficType, DirFilter::Out, NetFilter::Both),
+        );
         assert_eq!((r.total_in, r.total_out), (0, 321));
         let names: Vec<_> = r.entries.iter().map(|e| e.key.as_str()).collect();
         assert_eq!(names, vec!["File sharing (SMB)", "HTTPS", "DNS"]);

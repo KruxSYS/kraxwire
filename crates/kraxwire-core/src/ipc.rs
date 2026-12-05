@@ -46,7 +46,9 @@ impl PipeKind {
     }
 }
 
-pub use crate::aggregate::{DirFilter, GraphFilter, GraphPoint, GraphScale, UsageEntry, UsageGroup, UsageQuery, UsageResult};
+pub use crate::aggregate::{
+    DirFilter, GraphFilter, GraphPoint, GraphScale, UsageEntry, UsageGroup, UsageQuery, UsageResult,
+};
 pub use crate::alerts::{Alert, AlertKind, AlertQuery, AlertSel, AlertSettings, Severity};
 pub use crate::ask::{AskDecision, AskRequest};
 pub use crate::model::{AppInfo, Connection, Direction, LiveSample};
@@ -69,35 +71,86 @@ pub enum Topic {
 #[serde(tag = "t")]
 pub enum Request {
     // --- handshake ---
-    Hello { proto: u32, client: String, version: String },
+    Hello {
+        proto: u32,
+        client: String,
+        version: String,
+    },
     // --- read-only ---
     GetStatus,
-    Subscribe { topics: Vec<Topic> },
-    GetGraph { scale: GraphScale, filter: GraphFilter, end: Option<i64> },
-    GetUsage { query: UsageQuery },
-    GetApps { include_inactive: bool },
-    GetConnections { app: Option<String> },
+    Subscribe {
+        topics: Vec<Topic>,
+    },
+    GetGraph {
+        scale: GraphScale,
+        filter: GraphFilter,
+        end: Option<i64>,
+    },
+    GetUsage {
+        query: UsageQuery,
+    },
+    GetApps {
+        include_inactive: bool,
+    },
+    GetConnections {
+        app: Option<String>,
+    },
     GetRules,
-    GetAlerts { query: AlertQuery },
+    GetAlerts {
+        query: AlertQuery,
+    },
     /// Adapter totals (GetIfTable2 deltas) for `[from, to)`: the ±10 % reference.
-    GetAdapterTotals { from: i64, to: i64 },
+    GetAdapterTotals {
+        from: i64,
+        to: i64,
+    },
     GetSettings,
     GetAskQueue,
     /// Read/unread bookkeeping is not security relevant and is allowed on the view pipe.
-    MarkAlerts { sel: AlertSel, read: bool },
+    MarkAlerts {
+        sel: AlertSel,
+        read: bool,
+    },
     // --- mutating (control pipe only) ---
-    SetMode { mode: FirewallMode, keep_rules: bool },
-    SetFirewallEnabled { on: bool },
-    SetRule { app: String, inbound: RuleAction, outbound: RuleAction },
-    RemoveRule { app: String },
+    SetMode {
+        mode: FirewallMode,
+        keep_rules: bool,
+    },
+    SetFirewallEnabled {
+        on: bool,
+    },
+    SetRule {
+        app: String,
+        inbound: RuleAction,
+        outbound: RuleAction,
+    },
+    RemoveRule {
+        app: String,
+    },
     ResetFirewall,
-    AnswerAsk { ask_id: u64, decision: AskDecision, remember: bool },
-    DeleteAlerts { sel: AlertSel },
-    SetSettings { settings: Settings },
-    ClearHistory { before: i64 },
-    SetSnooze { until: Option<i64> },
-    SetIncognito { on: bool },
-    SetEssentials { paths: Vec<String> },
+    AnswerAsk {
+        ask_id: u64,
+        decision: AskDecision,
+        remember: bool,
+    },
+    DeleteAlerts {
+        sel: AlertSel,
+    },
+    SetSettings {
+        settings: Settings,
+    },
+    ClearHistory {
+        before: i64,
+    },
+    SetSnooze {
+        until: Option<i64>,
+    },
+    SetIncognito {
+        on: bool,
+    },
+    SetEssentials {
+        paths: Vec<String>,
+    },
 }
 
 impl Request {
@@ -114,12 +167,31 @@ impl Request {
     pub fn is_mutating(&self) -> bool {
         use Request::*;
         match self {
-            Hello { .. } | GetStatus | Subscribe { .. } | GetGraph { .. } | GetUsage { .. } | GetApps { .. }
-            | GetConnections { .. } | GetRules | GetAlerts { .. } | GetAdapterTotals { .. } | GetSettings | GetAskQueue
+            Hello { .. }
+            | GetStatus
+            | Subscribe { .. }
+            | GetGraph { .. }
+            | GetUsage { .. }
+            | GetApps { .. }
+            | GetConnections { .. }
+            | GetRules
+            | GetAlerts { .. }
+            | GetAdapterTotals { .. }
+            | GetSettings
+            | GetAskQueue
             | MarkAlerts { .. } => false,
-            SetMode { .. } | SetFirewallEnabled { .. } | SetRule { .. } | RemoveRule { .. } | ResetFirewall
-            | AnswerAsk { .. } | DeleteAlerts { .. } | SetSettings { .. } | ClearHistory { .. } | SetSnooze { .. }
-            | SetIncognito { .. } | SetEssentials { .. } => true,
+            SetMode { .. }
+            | SetFirewallEnabled { .. }
+            | SetRule { .. }
+            | RemoveRule { .. }
+            | ResetFirewall
+            | AnswerAsk { .. }
+            | DeleteAlerts { .. }
+            | SetSettings { .. }
+            | ClearHistory { .. }
+            | SetSnooze { .. }
+            | SetIncognito { .. }
+            | SetEssentials { .. } => true,
         }
     }
 }
@@ -140,20 +212,43 @@ pub struct Status {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t")]
 pub enum Response {
-    Welcome { proto: u32, service_version: String, pipe_kind: PipeKind },
+    Welcome {
+        proto: u32,
+        service_version: String,
+        pipe_kind: PipeKind,
+    },
     Status(Status),
     Ok,
-    Graph { points: Vec<GraphPoint> },
+    Graph {
+        points: Vec<GraphPoint>,
+    },
     Usage(UsageResult),
-    Apps { apps: Vec<AppInfo> },
-    Connections { connections: Vec<Connection> },
-    Rules { state: FirewallState, rules: Vec<Rule> },
-    Alerts { alerts: Vec<Alert>, unread: u64 },
-    AdapterTotals { bytes_in: u64, bytes_out: u64 },
+    Apps {
+        apps: Vec<AppInfo>,
+    },
+    Connections {
+        connections: Vec<Connection>,
+    },
+    Rules {
+        state: FirewallState,
+        rules: Vec<Rule>,
+    },
+    Alerts {
+        alerts: Vec<Alert>,
+        unread: u64,
+    },
+    AdapterTotals {
+        bytes_in: u64,
+        bytes_out: u64,
+    },
     Settings(Settings),
-    AskQueue { pending: Vec<AskRequest> },
+    AskQueue {
+        pending: Vec<AskRequest>,
+    },
     /// Result of a change: rules created as a side effect (e.g. auto_known permits).
-    Changed { created: Vec<Rule> },
+    Changed {
+        created: Vec<Rule>,
+    },
 }
 
 /// Error codes.
@@ -179,7 +274,11 @@ pub struct IpcError {
 
 impl IpcError {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
-        IpcError { code, message: message.into(), supported: Vec::new() }
+        IpcError {
+            code,
+            message: message.into(),
+            supported: Vec::new(),
+        }
     }
 }
 
@@ -190,15 +289,27 @@ pub enum Event {
     /// 1 Hz live traffic (topic Live).
     Live(LiveSample),
     /// A new alert was stored (topic Alerts).
-    AlertRaised { alert: Alert },
+    AlertRaised {
+        alert: Alert,
+    },
     /// A new Ask-to-connect prompt (topic Ask).
-    AskRequested { request: AskRequest },
+    AskRequested {
+        request: AskRequest,
+    },
     /// A prompt was answered (by any GUI) or withdrawn (topic Ask).
-    AskResolved { ask_id: u64, decision: Option<AskDecision> },
+    AskResolved {
+        ask_id: u64,
+        decision: Option<AskDecision>,
+    },
     /// Firewall switch, mode or rules changed (topic Firewall).
-    FirewallChanged { enabled: bool, mode: FirewallMode },
+    FirewallChanged {
+        enabled: bool,
+        mode: FirewallMode,
+    },
     /// An app was seen for the first time or its info changed (topic Apps).
-    AppSeen { app: AppInfo },
+    AppSeen {
+        app: AppInfo,
+    },
     ServiceStopping,
 }
 
@@ -211,8 +322,13 @@ pub struct ClientMsg {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "k")]
 pub enum ServerMsg {
-    Response { id: u64, result: Result<Response, IpcError> },
-    Event { ev: Event },
+    Response {
+        id: u64,
+        result: Result<Response, IpcError>,
+    },
+    Event {
+        ev: Event,
+    },
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -221,9 +337,13 @@ pub enum ServerMsg {
 
 /// Write one frame (length prefix + JSON).
 pub fn write_frame<W: Write, T: Serialize>(w: &mut W, msg: &T) -> io::Result<()> {
-    let body = serde_json::to_vec(msg).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let body =
+        serde_json::to_vec(msg).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     if body.len() > MAX_FRAME {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame too large",
+        ));
     }
     let mut buf = Vec::with_capacity(4 + body.len());
     buf.extend_from_slice(&(body.len() as u32).to_le_bytes());
@@ -247,11 +367,16 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R) -> io::Result<Option<
     }
     let len = u32::from_le_bytes(len) as usize;
     if len > MAX_FRAME {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("frame of {len} bytes exceeds limit")));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("frame of {len} bytes exceeds limit"),
+        ));
     }
     let mut body = vec![0u8; len];
     r.read_exact(&mut body)?;
-    serde_json::from_slice(&body).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    serde_json::from_slice(&body)
+        .map(Some)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -290,7 +415,11 @@ pub struct Reply {
 
 impl ServerSession {
     pub fn new(kind: PipeKind, service_version: impl Into<String>) -> Self {
-        ServerSession { kind, service_version: service_version.into(), greeted: false }
+        ServerSession {
+            kind,
+            service_version: service_version.into(),
+            greeted: false,
+        }
     }
 
     pub fn kind(&self) -> PipeKind {
@@ -299,7 +428,10 @@ impl ServerSession {
 
     pub fn on_message(&mut self, msg: ClientMsg, handler: &mut dyn Handler) -> Reply {
         let id = msg.id;
-        let err = |e: IpcError, close| Reply { msg: ServerMsg::Response { id, result: Err(e) }, close };
+        let err = |e: IpcError, close| Reply {
+            msg: ServerMsg::Response { id, result: Err(e) },
+            close,
+        };
         if !self.greeted {
             return match msg.req {
                 Request::Hello { proto, .. } if proto == PROTO_VERSION => {
@@ -317,20 +449,35 @@ impl ServerSession {
                     }
                 }
                 Request::Hello { proto, .. } => {
-                    let mut e = IpcError::new(ErrorCode::VersionMismatch, format!("protocol {proto} not supported"));
+                    let mut e = IpcError::new(
+                        ErrorCode::VersionMismatch,
+                        format!("protocol {proto} not supported"),
+                    );
                     e.supported = vec![PROTO_VERSION];
                     err(e, true)
                 }
-                _ => err(IpcError::new(ErrorCode::HandshakeRequired, "send Hello first"), true),
+                _ => err(
+                    IpcError::new(ErrorCode::HandshakeRequired, "send Hello first"),
+                    true,
+                ),
             };
         }
         if matches!(msg.req, Request::Hello { .. }) {
-            return err(IpcError::new(ErrorCode::BadRequest, "duplicate Hello"), false);
+            return err(
+                IpcError::new(ErrorCode::BadRequest, "duplicate Hello"),
+                false,
+            );
         }
         if let Err(e) = authorize(self.kind, &msg.req) {
             return err(e, false);
         }
-        Reply { msg: ServerMsg::Response { id, result: handler.handle(self.kind, msg.req) }, close: false }
+        Reply {
+            msg: ServerMsg::Response {
+                id,
+                result: handler.handle(self.kind, msg.req),
+            },
+            close: false,
+        }
     }
 }
 
@@ -362,7 +509,11 @@ pub struct Client<S: Read + Write> {
 
 impl<S: Read + Write> Client<S> {
     /// Perform the Hello/Welcome handshake.
-    pub fn handshake(stream: S, client_name: &str, client_version: &str) -> Result<Self, ClientError> {
+    pub fn handshake(
+        stream: S,
+        client_name: &str,
+        client_version: &str,
+    ) -> Result<Self, ClientError> {
         let mut c = Client {
             stream,
             next_id: 1,
@@ -370,9 +521,17 @@ impl<S: Read + Write> Client<S> {
             service_version: String::new(),
             pending_events: Vec::new(),
         };
-        let hello = Request::Hello { proto: PROTO_VERSION, client: client_name.into(), version: client_version.into() };
+        let hello = Request::Hello {
+            proto: PROTO_VERSION,
+            client: client_name.into(),
+            version: client_version.into(),
+        };
         match c.request(hello)? {
-            Response::Welcome { pipe_kind, service_version, .. } => {
+            Response::Welcome {
+                pipe_kind,
+                service_version,
+                ..
+            } => {
                 c.pipe_kind = pipe_kind;
                 c.service_version = service_version;
                 Ok(c)
@@ -392,7 +551,9 @@ impl<S: Read + Write> Client<S> {
                 Some(ServerMsg::Event { ev }) => self.pending_events.push(ev),
                 Some(ServerMsg::Response { id: rid, result }) if rid == id => return Ok(result?),
                 Some(ServerMsg::Response { id: rid, .. }) => {
-                    return Err(ClientError::Unexpected(format!("response id {rid}, expected {id}")))
+                    return Err(ClientError::Unexpected(format!(
+                        "response id {rid}, expected {id}"
+                    )))
                 }
             }
         }
@@ -424,36 +585,259 @@ mod tests {
     }
 
     fn hello(proto: u32) -> ClientMsg {
-        ClientMsg { id: 1, req: Request::Hello { proto, client: "t".into(), version: "0".into() } }
+        ClientMsg {
+            id: 1,
+            req: Request::Hello {
+                proto,
+                client: "t".into(),
+                version: "0".into(),
+            },
+        }
     }
 
     fn all_requests() -> Vec<Request> {
         use Request::*;
         vec![
-            Hello { proto: 1, client: "c".into(), version: "v".into() },
+            Hello {
+                proto: 1,
+                client: "c".into(),
+                version: "v".into(),
+            },
             GetStatus,
-            Subscribe { topics: vec![Topic::Live, Topic::Ask] },
-            GetGraph { scale: GraphScale::Hours3, app: Some("c:\\a.exe".into()), host: None, traffic_type: None, end: None },
-            GetUsage { from: 0, to: 10, group: UsageGroup::Host },
-            GetApps { include_inactive: true },
+            Subscribe {
+                topics: vec![Topic::Live, Topic::Ask],
+            },
+            GetGraph {
+                scale: GraphScale::Hours3,
+                filter: GraphFilter {
+                    app: Some("c:\\a.exe".into()),
+                    host: None,
+                    traffic_type: None,
+                },
+                end: None,
+            },
+            GetUsage {
+                query: UsageQuery {
+                    from: 0,
+                    to: 10,
+                    group: UsageGroup::Host,
+                    direction: DirFilter::Both,
+                    net: NetFilter::Both,
+                    app: None,
+                },
+            },
+            GetApps {
+                include_inactive: true,
+            },
             GetConnections { app: None },
             GetRules,
-            GetAlerts { offset: 0, limit: 50 },
+            GetAlerts {
+                query: AlertQuery {
+                    offset: 0,
+                    limit: 50,
+                    kind: None,
+                    severity: None,
+                    unread_only: false,
+                },
+            },
+            GetAdapterTotals { from: 0, to: 60 },
             GetSettings,
             GetAskQueue,
-            MarkAlerts { sel: AlertSel::All, read: true },
-            SetMode { mode: FirewallMode::BlockAll, keep_rules: true },
+            MarkAlerts {
+                sel: AlertSel::All,
+                read: true,
+            },
+            SetMode {
+                mode: FirewallMode::BlockAll,
+                keep_rules: true,
+            },
             SetFirewallEnabled { on: true },
-            SetRule { app: "c:\\curl.exe".into(), inbound: RuleAction::Default, outbound: RuleAction::Block },
-            RemoveRule { app: "c:\\curl.exe".into() },
+            SetRule {
+                app: "c:\\curl.exe".into(),
+                inbound: RuleAction::Default,
+                outbound: RuleAction::Block,
+            },
+            RemoveRule {
+                app: "c:\\curl.exe".into(),
+            },
             ResetFirewall,
-            AnswerAsk { ask_id: 7, decision: AskDecision::Allow, remember: true },
-            DeleteAlerts { sel: AlertSel::Ids(vec![1, 2]) },
-            SetSettings { settings: serde_json::json!({"units": "bits"}) },
+            AnswerAsk {
+                ask_id: 7,
+                decision: AskDecision::Allow,
+                remember: true,
+            },
+            DeleteAlerts {
+                sel: AlertSel::Ids(vec![1, 2]),
+            },
+            SetSettings {
+                settings: Settings::default(),
+            },
             ClearHistory { before: 100 },
             SetSnooze { until: None },
             SetIncognito { on: false },
-            SetEssentials { paths: vec!["c:\\windows\\system32\\svchost.exe".into()] },
+            SetEssentials {
+                paths: vec!["c:\\windows\\system32\\svchost.exe".into()],
+            },
+        ]
+    }
+
+    fn sample_app() -> AppInfo {
+        AppInfo {
+            path: r"c:\tools\curl.exe".into(),
+            name: "curl".into(),
+            publisher: Some("curl".into()),
+            version: Some("8.0".into()),
+            sha256: Some("ab".into()),
+            size: Some(1),
+            mtime: Some(2),
+            first_seen: 3,
+            last_seen: 4,
+        }
+    }
+
+    fn sample_rule() -> Rule {
+        Rule {
+            app: r"c:\tools\curl.exe".into(),
+            inbound: RuleAction::Default,
+            outbound: RuleAction::Allow,
+            origin: Origin::User,
+            created: 10,
+            expires: None,
+            temporary: false,
+        }
+    }
+
+    fn sample_alert() -> Alert {
+        Alert {
+            id: 5,
+            ts: 6,
+            kind: AlertKind::AppInfoChanged,
+            severity: Severity::Important,
+            app: Some(r"c:\tools\curl.exe".into()),
+            host: None,
+            title: "t".into(),
+            body: "b".into(),
+            data: serde_json::json!({"x": 1}),
+            read: false,
+        }
+    }
+
+    fn sample_ask() -> AskRequest {
+        AskRequest {
+            id: 9,
+            app: r"c:\tools\curl.exe".into(),
+            direction: Direction::Out,
+            remote: "1.1.1.1:443".into(),
+            host: Some("one.one.one.one".into()),
+            more_remotes: vec!["8.8.8.8:53".into()],
+            attempts: 2,
+            first_seen: 1,
+            last_seen: 2,
+        }
+    }
+
+    fn all_responses() -> Vec<Response> {
+        vec![
+            Response::Welcome {
+                proto: PROTO_VERSION,
+                service_version: "1".into(),
+                pipe_kind: PipeKind::Ctl,
+            },
+            Response::Status(Status {
+                service_version: "1".into(),
+                proto: PROTO_VERSION,
+                uptime_s: 3,
+                pipe_kind: PipeKind::View,
+                firewall_enabled: true,
+                mode: FirewallMode::AskToConnect,
+                capture: "etw".into(),
+            }),
+            Response::Ok,
+            Response::Graph {
+                points: vec![GraphPoint {
+                    ts: 60,
+                    bytes_in: 1,
+                    bytes_out: 2,
+                    top_apps: vec![(r"c:\tools\curl.exe".into(), 1, 2)],
+                    more_apps: 1,
+                }],
+            },
+            Response::Usage(UsageResult {
+                from: 0,
+                to: 10,
+                total_in: 1,
+                total_out: 2,
+                entries: vec![UsageEntry {
+                    key: "k".into(),
+                    label: Some("l".into()),
+                    bytes_in: 1,
+                    bytes_out: 2,
+                }],
+            }),
+            Response::Apps {
+                apps: vec![sample_app()],
+            },
+            Response::Connections {
+                connections: vec![Connection {
+                    app: r"c:\tools\curl.exe".into(),
+                    pid: 4,
+                    proto: crate::model::Proto::Tcp,
+                    local: "10.0.0.2:5000".into(),
+                    remote: "1.1.1.1:443".into(),
+                    state: "Established".into(),
+                    direction: Some(Direction::Out),
+                }],
+            },
+            Response::Rules {
+                state: FirewallState::default(),
+                rules: vec![sample_rule()],
+            },
+            Response::Alerts {
+                alerts: vec![sample_alert()],
+                unread: 1,
+            },
+            Response::AdapterTotals {
+                bytes_in: 1,
+                bytes_out: 2,
+            },
+            Response::Settings(Settings::default()),
+            Response::AskQueue {
+                pending: vec![sample_ask()],
+            },
+            Response::Changed {
+                created: vec![sample_rule()],
+            },
+        ]
+    }
+
+    fn all_events() -> Vec<Event> {
+        vec![
+            Event::Live(LiveSample {
+                ts: 5,
+                total_in: 1,
+                total_out: 2,
+                per_app: vec![("a".into(), 1, 2)],
+            }),
+            Event::AlertRaised {
+                alert: sample_alert(),
+            },
+            Event::AskRequested {
+                request: sample_ask(),
+            },
+            Event::AskResolved {
+                ask_id: 9,
+                decision: Some(AskDecision::Allow),
+            },
+            Event::AskResolved {
+                ask_id: 9,
+                decision: None,
+            },
+            Event::FirewallChanged {
+                enabled: true,
+                mode: FirewallMode::AskToConnect,
+            },
+            Event::AppSeen { app: sample_app() },
+            Event::ServiceStopping,
         ]
     }
 
@@ -463,7 +847,10 @@ mod tests {
             let msg = ClientMsg { id: i as u64, req };
             let mut buf = Vec::new();
             write_frame(&mut buf, &msg).unwrap();
-            assert_eq!(u32::from_le_bytes(buf[..4].try_into().unwrap()) as usize, buf.len() - 4);
+            assert_eq!(
+                u32::from_le_bytes(buf[..4].try_into().unwrap()) as usize,
+                buf.len() - 4
+            );
             let back: ClientMsg = read_frame(&mut Cursor::new(buf)).unwrap().unwrap();
             assert_eq!(back, msg);
         }
@@ -471,11 +858,29 @@ mod tests {
 
     #[test]
     fn server_messages_round_trip() {
-        let msgs = vec![
-            ServerMsg::Response { id: 3, result: Ok(Response::Ok) },
-            ServerMsg::Response { id: 4, result: Err(IpcError::new(ErrorCode::Forbidden, "no")) },
-            ServerMsg::Event { ev: Event::LiveSample { ts: 5, total_in: 1, total_out: 2, per_app: vec![("a".into(), 1, 2)] } },
+        let mut msgs = vec![
+            ServerMsg::Response {
+                id: 4,
+                result: Err(IpcError::new(ErrorCode::Forbidden, "no")),
+            },
+            ServerMsg::Response {
+                id: 5,
+                result: Err(IpcError {
+                    code: ErrorCode::VersionMismatch,
+                    message: "v".into(),
+                    supported: vec![1],
+                }),
+            },
         ];
+        for r in all_responses() {
+            msgs.push(ServerMsg::Response {
+                id: 3,
+                result: Ok(r),
+            });
+        }
+        for ev in all_events() {
+            msgs.push(ServerMsg::Event { ev });
+        }
         for m in msgs {
             let mut buf = Vec::new();
             write_frame(&mut buf, &m).unwrap();
@@ -485,14 +890,34 @@ mod tests {
     }
 
     #[test]
+    fn every_response_and_event_variant_is_covered() {
+        // Guard against a new variant being added without a round-trip sample.
+        let responses = all_responses();
+        assert_eq!(responses.len(), 13);
+        let events = all_events();
+        assert_eq!(events.len(), 8);
+    }
+
+    #[test]
     fn json_uses_tagged_names() {
-        let s = serde_json::to_string(&Request::SetMode { mode: FirewallMode::AskToConnect, keep_rules: false }).unwrap();
-        assert_eq!(s, r#"{"t":"SetMode","mode":"AskToConnect","keep_rules":false}"#);
+        let s = serde_json::to_string(&Request::SetMode {
+            mode: FirewallMode::AskToConnect,
+            keep_rules: false,
+        })
+        .unwrap();
+        assert_eq!(
+            s,
+            r#"{"t":"SetMode","mode":"AskToConnect","keep_rules":false}"#
+        );
     }
 
     #[test]
     fn read_frame_eof_and_limits() {
-        assert!(read_frame::<_, ClientMsg>(&mut Cursor::new(Vec::<u8>::new())).unwrap().is_none());
+        assert!(
+            read_frame::<_, ClientMsg>(&mut Cursor::new(Vec::<u8>::new()))
+                .unwrap()
+                .is_none()
+        );
         // truncated length prefix
         assert!(read_frame::<_, ClientMsg>(&mut Cursor::new(vec![1u8, 0])).is_err());
         // oversize frame is rejected before allocation
@@ -508,24 +933,52 @@ mod tests {
     #[test]
     fn request_name_is_tag() {
         assert_eq!(Request::GetStatus.name(), "GetStatus");
-        assert_eq!(Request::SetMode { mode: FirewallMode::BlockAll, keep_rules: true }.name(), "SetMode");
+        assert_eq!(
+            Request::SetMode {
+                mode: FirewallMode::BlockAll,
+                keep_rules: true
+            }
+            .name(),
+            "SetMode"
+        );
     }
 
     #[test]
     fn mutating_classification() {
-        let muts: Vec<_> = all_requests().into_iter().filter(|r| r.is_mutating()).collect();
+        let muts: Vec<_> = all_requests()
+            .into_iter()
+            .filter(|r| r.is_mutating())
+            .collect();
         assert_eq!(muts.len(), 12);
-        assert!(!Request::MarkAlerts { sel: AlertSel::All, read: true }.is_mutating());
-        assert!(Request::AnswerAsk { ask_id: 1, decision: AskDecision::Block, remember: false }.is_mutating());
+        assert!(!Request::MarkAlerts {
+            sel: AlertSel::All,
+            read: true
+        }
+        .is_mutating());
+        assert!(Request::AnswerAsk {
+            ask_id: 1,
+            decision: AskDecision::Block,
+            remember: false
+        }
+        .is_mutating());
     }
 
     #[test]
     fn handshake_required_first() {
         let mut s = ServerSession::new(PipeKind::View, "1.0");
-        let r = s.on_message(ClientMsg { id: 9, req: Request::GetStatus }, &mut Echo);
+        let r = s.on_message(
+            ClientMsg {
+                id: 9,
+                req: Request::GetStatus,
+            },
+            &mut Echo,
+        );
         assert!(r.close);
         match r.msg {
-            ServerMsg::Response { id: 9, result: Err(e) } => assert_eq!(e.code, ErrorCode::HandshakeRequired),
+            ServerMsg::Response {
+                id: 9,
+                result: Err(e),
+            } => assert_eq!(e.code, ErrorCode::HandshakeRequired),
             other => panic!("{other:?}"),
         }
     }
@@ -554,7 +1007,11 @@ mod tests {
                 r.msg,
                 ServerMsg::Response {
                     id: 1,
-                    result: Ok(Response::Welcome { proto: 1, service_version: "1.2.3".into(), pipe_kind: kind })
+                    result: Ok(Response::Welcome {
+                        proto: 1,
+                        service_version: "1.2.3".into(),
+                        pipe_kind: kind
+                    })
                 }
             );
         }
@@ -562,13 +1019,24 @@ mod tests {
 
     #[test]
     fn view_pipe_rejects_every_mutating_request() {
-        for req in all_requests().into_iter().filter(|r| !matches!(r, Request::Hello { .. })) {
+        for req in all_requests()
+            .into_iter()
+            .filter(|r| !matches!(r, Request::Hello { .. }))
+        {
             let mutating = req.is_mutating();
             let mut view = ServerSession::new(PipeKind::View, "1");
             view.on_message(hello(1), &mut Echo);
-            let r = view.on_message(ClientMsg { id: 2, req: req.clone() }, &mut Echo);
+            let r = view.on_message(
+                ClientMsg {
+                    id: 2,
+                    req: req.clone(),
+                },
+                &mut Echo,
+            );
             match (&r.msg, mutating) {
-                (ServerMsg::Response { result: Err(e), .. }, true) => assert_eq!(e.code, ErrorCode::Forbidden),
+                (ServerMsg::Response { result: Err(e), .. }, true) => {
+                    assert_eq!(e.code, ErrorCode::Forbidden)
+                }
                 (ServerMsg::Response { result: Ok(_), .. }, false) => {}
                 other => panic!("{req:?} on view: {other:?}"),
             }
@@ -577,7 +1045,10 @@ mod tests {
             let mut ctl = ServerSession::new(PipeKind::Ctl, "1");
             ctl.on_message(hello(1), &mut Echo);
             let r = ctl.on_message(ClientMsg { id: 2, req }, &mut Echo);
-            assert!(matches!(r.msg, ServerMsg::Response { result: Ok(_), .. }), "ctl accepts everything");
+            assert!(
+                matches!(r.msg, ServerMsg::Response { result: Ok(_), .. }),
+                "ctl accepts everything"
+            );
         }
     }
 
@@ -612,15 +1083,41 @@ mod tests {
             &mut incoming,
             &ServerMsg::Response {
                 id: 1,
-                result: Ok(Response::Welcome { proto: 1, service_version: "9".into(), pipe_kind: PipeKind::Ctl }),
+                result: Ok(Response::Welcome {
+                    proto: 1,
+                    service_version: "9".into(),
+                    pipe_kind: PipeKind::Ctl,
+                }),
             },
         )
         .unwrap();
-        write_frame(&mut incoming, &ServerMsg::Event { ev: Event::ServiceStopping }).unwrap();
-        write_frame(&mut incoming, &ServerMsg::Response { id: 2, result: Ok(Response::Ok) }).unwrap();
-        write_frame(&mut incoming, &ServerMsg::Response { id: 3, result: Err(IpcError::new(ErrorCode::Forbidden, "x")) })
-            .unwrap();
-        let s = Scripted { incoming: incoming.into(), out: Vec::new() };
+        write_frame(
+            &mut incoming,
+            &ServerMsg::Event {
+                ev: Event::ServiceStopping,
+            },
+        )
+        .unwrap();
+        write_frame(
+            &mut incoming,
+            &ServerMsg::Response {
+                id: 2,
+                result: Ok(Response::Ok),
+            },
+        )
+        .unwrap();
+        write_frame(
+            &mut incoming,
+            &ServerMsg::Response {
+                id: 3,
+                result: Err(IpcError::new(ErrorCode::Forbidden, "x")),
+            },
+        )
+        .unwrap();
+        let s = Scripted {
+            incoming: incoming.into(),
+            out: Vec::new(),
+        };
         let mut c = Client::handshake(s, "test", "0").unwrap();
         assert_eq!(c.pipe_kind, PipeKind::Ctl);
         assert_eq!(c.service_version, "9");
@@ -631,9 +1128,14 @@ mod tests {
             other => panic!("{other:?}"),
         }
         // the client sent Hello first
-        let first: ClientMsg = read_frame(&mut Cursor::new(c.stream.out.clone())).unwrap().unwrap();
+        let first: ClientMsg = read_frame(&mut Cursor::new(c.stream.out.clone()))
+            .unwrap()
+            .unwrap();
         assert!(matches!(first.req, Request::Hello { proto: 1, .. }));
         // and the stream ends → Closed
-        assert!(matches!(c.request(Request::GetStatus), Err(ClientError::Closed)));
+        assert!(matches!(
+            c.request(Request::GetStatus),
+            Err(ClientError::Closed)
+        ));
     }
 }

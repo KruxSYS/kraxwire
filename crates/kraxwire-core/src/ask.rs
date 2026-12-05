@@ -70,7 +70,12 @@ pub struct AskQueue {
 
 impl AskQueue {
     pub fn new(clock: SharedClock) -> AskQueue {
-        AskQueue { clock, next_id: 1, pending: Vec::new(), cooldown: HashMap::new() }
+        AskQueue {
+            clock,
+            next_id: 1,
+            pending: Vec::new(),
+            cooldown: HashMap::new(),
+        }
     }
 
     pub fn pending(&self) -> &[AskRequest] {
@@ -79,18 +84,35 @@ impl AskQueue {
 
     /// A connection of `app` was dropped by the Ask catch-all. Returns a request only when a
     /// new prompt must be shown.
-    pub fn on_drop(&mut self, app: &str, direction: Direction, remote: &str, host: Option<&str>) -> Option<AskRequest> {
+    pub fn on_drop(
+        &mut self,
+        app: &str,
+        direction: Direction,
+        remote: &str,
+        host: Option<&str>,
+    ) -> Option<AskRequest> {
         let now = self.clock.now();
         let app = app_key(app);
-        if let Some(r) = self.pending.iter_mut().find(|r| r.app == app && r.direction == direction) {
+        if let Some(r) = self
+            .pending
+            .iter_mut()
+            .find(|r| r.app == app && r.direction == direction)
+        {
             r.attempts += 1;
             r.last_seen = now;
-            if r.remote != remote && !r.more_remotes.iter().any(|x| x == remote) && r.more_remotes.len() < MAX_REMOTES {
+            if r.remote != remote
+                && !r.more_remotes.iter().any(|x| x == remote)
+                && r.more_remotes.len() < MAX_REMOTES
+            {
                 r.more_remotes.push(remote.to_string());
             }
             return None;
         }
-        if self.cooldown.get(&(app.clone(), direction)).is_some_and(|until| *until > now) {
+        if self
+            .cooldown
+            .get(&(app.clone(), direction))
+            .is_some_and(|until| *until > now)
+        {
             return None;
         }
         let r = AskRequest {
@@ -110,8 +132,17 @@ impl AskQueue {
     }
 
     /// Answer a request. The first answer wins; later answers get [`AskError::NotPending`].
-    pub fn answer(&mut self, id: u64, decision: AskDecision, remember: bool) -> Result<AskOutcome, AskError> {
-        let pos = self.pending.iter().position(|r| r.id == id).ok_or(AskError::NotPending(id))?;
+    pub fn answer(
+        &mut self,
+        id: u64,
+        decision: AskDecision,
+        remember: bool,
+    ) -> Result<AskOutcome, AskError> {
+        let pos = self
+            .pending
+            .iter()
+            .position(|r| r.id == id)
+            .ok_or(AskError::NotPending(id))?;
         let request = self.pending.remove(pos);
         let ttl = if remember { None } else { Some(TEMPORARY_TTL) };
         let rule = match decision {
@@ -119,17 +150,25 @@ impl AskQueue {
             AskDecision::Block => Some((RuleAction::Block, ttl)),
             AskDecision::AskLater => {
                 let until = self.clock.now() + ASK_LATER_COOLDOWN;
-                self.cooldown.insert((request.app.clone(), request.direction), until);
+                self.cooldown
+                    .insert((request.app.clone(), request.direction), until);
                 None
             }
         };
-        Ok(AskOutcome { request, decision, remember, rule })
+        Ok(AskOutcome {
+            request,
+            decision,
+            remember,
+            rule,
+        })
     }
 
     /// Forget pending requests for an app (e.g. a rule was set from the firewall tab).
     pub fn resolve_app(&mut self, app: &str) -> Vec<AskRequest> {
         let k = app_key(app);
-        let (gone, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending).into_iter().partition(|r| r.app == k);
+        let (gone, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition(|r| r.app == k);
         self.pending = keep;
         gone
     }
@@ -144,7 +183,7 @@ impl AskQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clock::FakeClock;
+    use crate::clock::{Clock, FakeClock};
     use crate::rules::{FirewallMode, FirewallState, RulesEngine};
     use std::sync::Arc;
 
@@ -158,13 +197,34 @@ mod tests {
     #[test]
     fn m3_dedupe_per_app_and_direction() {
         let (mut q, c) = queue();
-        let r = q.on_drop(APP, Direction::Out, "93.184.216.34:443", Some("example.com")).unwrap();
+        let r = q
+            .on_drop(
+                APP,
+                Direction::Out,
+                "93.184.216.34:443",
+                Some("example.com"),
+            )
+            .unwrap();
         assert_eq!(r.app, r"c:\tools\curl_new.exe");
         c.advance(1);
-        assert!(q.on_drop(APP, Direction::Out, "93.184.216.34:443", None).is_none(), "retry folded in");
-        assert!(q.on_drop(&APP.to_uppercase(), Direction::Out, "1.1.1.1:443", None).is_none(), "same app, other case");
-        assert!(q.on_drop(APP, Direction::In, "10.0.0.5:5000", None).is_some(), "other direction = new prompt");
-        assert!(q.on_drop(r"c:\other.exe", Direction::Out, "1.1.1.1:443", None).is_some());
+        assert!(
+            q.on_drop(APP, Direction::Out, "93.184.216.34:443", None)
+                .is_none(),
+            "retry folded in"
+        );
+        assert!(
+            q.on_drop(&APP.to_uppercase(), Direction::Out, "1.1.1.1:443", None)
+                .is_none(),
+            "same app, other case"
+        );
+        assert!(
+            q.on_drop(APP, Direction::In, "10.0.0.5:5000", None)
+                .is_some(),
+            "other direction = new prompt"
+        );
+        assert!(q
+            .on_drop(r"c:\other.exe", Direction::Out, "1.1.1.1:443", None)
+            .is_some());
         assert_eq!(q.pending().len(), 3);
         let p = &q.pending()[0];
         assert_eq!(p.attempts, 3);
@@ -178,13 +238,27 @@ mod tests {
         let (mut q, c) = queue();
         let r = q.on_drop(APP, Direction::Out, "1.1.1.1:443", None).unwrap();
         let out = q.answer(r.id, AskDecision::AskLater, false).unwrap();
-        assert!(out.rule.is_none(), "Ask later changes no rule: the app stays blocked");
+        assert!(
+            out.rule.is_none(),
+            "Ask later changes no rule: the app stays blocked"
+        );
         c.advance(ASK_LATER_COOLDOWN - 1);
-        assert!(q.on_drop(APP, Direction::Out, "1.1.1.1:443", None).is_none(), "silenced");
-        assert!(q.on_drop(APP, Direction::In, "1.1.1.1:443", None).is_some(), "only that direction is silenced");
+        assert!(
+            q.on_drop(APP, Direction::Out, "1.1.1.1:443", None)
+                .is_none(),
+            "silenced"
+        );
+        assert!(
+            q.on_drop(APP, Direction::In, "1.1.1.1:443", None).is_some(),
+            "only that direction is silenced"
+        );
         c.advance(1);
         q.tick();
-        assert!(q.on_drop(APP, Direction::Out, "1.1.1.1:443", None).is_some(), "prompt again after 10 min");
+        assert!(
+            q.on_drop(APP, Direction::Out, "1.1.1.1:443", None)
+                .is_some(),
+            "prompt again after 10 min"
+        );
     }
 
     #[test]
@@ -193,7 +267,9 @@ mod tests {
         let r = q.on_drop(APP, Direction::Out, "1.1.1.1:443", None).unwrap();
         let o = q.answer(r.id, AskDecision::Allow, true).unwrap();
         assert_eq!(o.rule, Some((RuleAction::Allow, None)));
-        let r = q.on_drop(r"c:\b.exe", Direction::Out, "1.1.1.1:443", None).unwrap();
+        let r = q
+            .on_drop(r"c:\b.exe", Direction::Out, "1.1.1.1:443", None)
+            .unwrap();
         let o = q.answer(r.id, AskDecision::Block, false).unwrap();
         assert_eq!(o.rule, Some((RuleAction::Block, Some(TEMPORARY_TTL))));
     }
@@ -206,17 +282,29 @@ mod tests {
         let r = q.on_drop(APP, Direction::Out, "1.1.1.1:443", None).unwrap();
         let o = q.answer(r.id, AskDecision::Allow, false).unwrap();
         let (action, ttl) = o.rule.unwrap();
-        rules.set_temporary(&o.request.app, o.request.direction, action, ttl.unwrap()).unwrap();
+        rules
+            .set_temporary(&o.request.app, o.request.direction, action, ttl.unwrap())
+            .unwrap();
         assert!(rules.rule(APP).unwrap().active(c.now()));
         c.advance(TEMPORARY_TTL - 1);
         assert!(rules.rule(APP).unwrap().active(c.now()));
         c.advance(1);
-        assert!(!rules.rule(APP).unwrap().active(c.now()), "expired after 1 h");
+        assert!(
+            !rules.rule(APP).unwrap().active(c.now()),
+            "expired after 1 h"
+        );
         assert_eq!(rules.expire().len(), 1);
         // exit path
         let r = q.on_drop(APP, Direction::Out, "1.1.1.1:443", None).unwrap();
         let o = q.answer(r.id, AskDecision::Allow, false).unwrap();
-        rules.set_temporary(&o.request.app, o.request.direction, RuleAction::Allow, TEMPORARY_TTL).unwrap();
+        rules
+            .set_temporary(
+                &o.request.app,
+                o.request.direction,
+                RuleAction::Allow,
+                TEMPORARY_TTL,
+            )
+            .unwrap();
         assert!(rules.on_app_exit(APP).is_some());
         assert!(rules.rule(APP).is_none());
     }
@@ -230,7 +318,10 @@ mod tests {
         assert_eq!(first.unwrap().decision, AskDecision::Block);
         assert_eq!(second, Err(AskError::NotPending(r.id)));
         assert!(q.pending().is_empty());
-        assert_eq!(q.answer(999, AskDecision::Allow, true), Err(AskError::NotPending(999)));
+        assert_eq!(
+            q.answer(999, AskDecision::Allow, true),
+            Err(AskError::NotPending(999))
+        );
     }
 
     #[test]
@@ -238,7 +329,8 @@ mod tests {
         let (mut q, _) = queue();
         q.on_drop(APP, Direction::Out, "1.1.1.1:443", None).unwrap();
         q.on_drop(APP, Direction::In, "1.1.1.1:443", None).unwrap();
-        q.on_drop(r"c:\b.exe", Direction::In, "1.1.1.1:443", None).unwrap();
+        q.on_drop(r"c:\b.exe", Direction::In, "1.1.1.1:443", None)
+            .unwrap();
         assert_eq!(q.resolve_app(APP).len(), 2);
         assert_eq!(q.pending().len(), 1);
     }

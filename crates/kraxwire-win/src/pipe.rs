@@ -7,12 +7,15 @@ use std::os::windows::io::{FromRawHandle, RawHandle};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE};
-use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+use windows::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, WaitNamedPipeW, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, WaitNamedPipeW,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+    PIPE_WAIT,
 };
 
 /// Access requested by clients: FILE_GENERIC_READ | FILE_WRITE_DATA. Exactly what the view
@@ -40,7 +43,12 @@ impl SecurityDescriptor {
         let w = wide(sddl);
         let mut psd = PSECURITY_DESCRIPTOR::default();
         unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(w.as_ptr()), SDDL_REVISION_1, &mut psd, None)
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(w.as_ptr()),
+                SDDL_REVISION_1,
+                &mut psd,
+                None,
+            )
         }
         .map_err(win_to_io)?;
         Ok(SecurityDescriptor(psd))
@@ -67,7 +75,11 @@ pub struct ServerConn {
 
 impl PipeServer {
     pub fn new(name: &str, sddl: &str) -> io::Result<Self> {
-        Ok(PipeServer { name: wide(name), sd: SecurityDescriptor::from_sddl(sddl)?, first: true })
+        Ok(PipeServer {
+            name: wide(name),
+            sd: SecurityDescriptor::from_sddl(sddl)?,
+            first: true,
+        })
     }
 
     fn create_instance(&mut self) -> io::Result<HANDLE> {
@@ -113,7 +125,10 @@ impl PipeServer {
         }
         let mut pid = 0u32;
         let _ = unsafe { GetNamedPipeClientProcessId(h, &mut pid) };
-        Ok(ServerConn { file, client_pid: pid })
+        Ok(ServerConn {
+            file,
+            client_pid: pid,
+        })
     }
 }
 
@@ -124,7 +139,8 @@ pub fn connect(name: &str) -> io::Result<File> {
         match OpenOptions::new()
             .access_mode(CLIENT_ACCESS)
             .security_qos_flags(SECURITY_IDENTIFICATION)
-            .open(name) {
+            .open(name)
+        {
             Ok(f) => return Ok(f),
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => {
                 let _ = unsafe { WaitNamedPipeW(PCWSTR(w.as_ptr()), 1000) };

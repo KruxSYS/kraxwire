@@ -46,7 +46,11 @@ impl Backend {
                 })
                 .expect("spawn backend thread");
         }
-        Backend { state, demo, elevated }
+        Backend {
+            state,
+            demo,
+            elevated,
+        }
     }
 
     pub fn conn(&self) -> Conn {

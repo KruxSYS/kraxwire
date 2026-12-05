@@ -27,7 +27,12 @@ pub struct Retention {
 
 impl Default for Retention {
     fn default() -> Self {
-        Retention { minute_days: 7, hour_days: 90, day_days: None, alert_days: 365 }
+        Retention {
+            minute_days: 7,
+            hour_days: 90,
+            day_days: None,
+            alert_days: 365,
+        }
     }
 }
 
@@ -55,7 +60,10 @@ pub fn rollup_targets(now: i64, marks: &Marks) -> (i64, i64) {
 /// that tier's watermark, so un-rolled data is kept.
 pub fn prune_floors(now: i64, ret: &Retention, marks: &Marks) -> Marks {
     let mut m = *marks;
-    let minute_cut = floor_to((now - ret.minute_days as i64 * DAY).min(marks.hour_wm), HOUR);
+    let minute_cut = floor_to(
+        (now - ret.minute_days as i64 * DAY).min(marks.hour_wm),
+        HOUR,
+    );
     m.minute_floor = marks.minute_floor.max(minute_cut);
     let hour_cut = floor_to((now - ret.hour_days as i64 * DAY).min(marks.day_wm), DAY);
     // hour rows below minute_floor are still needed only for ranges the minute tier no longer covers
@@ -81,15 +89,27 @@ pub fn query_segments(from: i64, to: i64, marks: &Marks) -> Vec<Segment> {
     let mut v = Vec::new();
     let a = from.max(marks.minute_floor);
     if a < to {
-        v.push(Segment { tier: Tier::Minute, from: a, to });
+        v.push(Segment {
+            tier: Tier::Minute,
+            from: a,
+            to,
+        });
     }
     let (hs, he) = (from.max(marks.hour_floor), to.min(marks.minute_floor));
     if hs < he {
-        v.push(Segment { tier: Tier::Hour, from: hs, to: he });
+        v.push(Segment {
+            tier: Tier::Hour,
+            from: hs,
+            to: he,
+        });
     }
     let (ds, de) = (from.max(marks.day_floor), to.min(marks.hour_floor));
     if ds < de {
-        v.push(Segment { tier: Tier::Day, from: ds, to: de });
+        v.push(Segment {
+            tier: Tier::Day,
+            from: ds,
+            to: de,
+        });
     }
     v
 }
@@ -103,12 +123,27 @@ mod tests {
 
     #[test]
     fn u8_rollup_targets_respect_grace() {
-        let m = Marks { hour_wm: T0, day_wm: T0, ..Default::default() };
-        assert_eq!(rollup_targets(T0 + HOUR + 60, &m), (T0, T0), "within grace: nothing to roll");
+        let m = Marks {
+            hour_wm: T0,
+            day_wm: T0,
+            ..Default::default()
+        };
+        assert_eq!(
+            rollup_targets(T0 + HOUR + 60, &m),
+            (T0, T0),
+            "within grace: nothing to roll"
+        );
         assert_eq!(rollup_targets(T0 + HOUR + 121, &m), (T0 + HOUR, T0));
-        assert_eq!(rollup_targets(T0 + DAY + 3 * HOUR, &m), (T0 + DAY + 2 * HOUR, T0 + DAY));
+        assert_eq!(
+            rollup_targets(T0 + DAY + 3 * HOUR, &m),
+            (T0 + DAY + 2 * HOUR, T0 + DAY)
+        );
         // never moves backwards
-        let m2 = Marks { hour_wm: T0 + 5 * HOUR, day_wm: T0, ..Default::default() };
+        let m2 = Marks {
+            hour_wm: T0 + 5 * HOUR,
+            day_wm: T0,
+            ..Default::default()
+        };
         assert_eq!(rollup_targets(T0, &m2).0, T0 + 5 * HOUR);
     }
 
@@ -116,25 +151,50 @@ mod tests {
     fn u8_prune_respects_limits_per_tier() {
         let ret = Retention::default();
         let now = T0 + 200 * DAY + 5 * HOUR + 17;
-        let marks = Marks { hour_wm: floor_to(now - 300, HOUR), day_wm: floor_to(now, DAY), ..Default::default() };
+        let marks = Marks {
+            hour_wm: floor_to(now - 300, HOUR),
+            day_wm: floor_to(now, DAY),
+            ..Default::default()
+        };
         let m = prune_floors(now, &ret, &marks);
         assert_eq!(m.minute_floor, floor_to(now - 7 * DAY, HOUR));
         assert_eq!(m.hour_floor, floor_to(now - 90 * DAY, DAY));
         assert_eq!(m.day_floor, 0, "day tier kept forever by default");
-        let ret2 = Retention { day_days: Some(365), ..ret };
-        assert_eq!(prune_floors(now + 400 * DAY, &ret2, &marks).day_floor, floor_to(now + 35 * DAY, DAY));
+        let ret2 = Retention {
+            day_days: Some(365),
+            ..ret
+        };
+        assert_eq!(
+            prune_floors(now + 400 * DAY, &ret2, &marks).day_floor,
+            floor_to(now + 35 * DAY, DAY)
+        );
     }
 
     #[test]
     fn u8_prune_never_deletes_unrolled_tiers() {
-        let ret = Retention { minute_days: 1, hour_days: 2, day_days: Some(3), alert_days: 1 };
+        let ret = Retention {
+            minute_days: 1,
+            hour_days: 2,
+            day_days: Some(3),
+            alert_days: 1,
+        };
         let now = T0 + 30 * DAY;
         // rollup stalled 20 days ago
-        let marks = Marks { hour_wm: T0 + 10 * DAY + 3 * HOUR, day_wm: T0 + 9 * DAY, ..Default::default() };
+        let marks = Marks {
+            hour_wm: T0 + 10 * DAY + 3 * HOUR,
+            day_wm: T0 + 9 * DAY,
+            ..Default::default()
+        };
         let m = prune_floors(now, &ret, &marks);
-        assert!(m.minute_floor <= marks.hour_wm, "minute rows not yet in the hour tier are kept");
+        assert!(
+            m.minute_floor <= marks.hour_wm,
+            "minute rows not yet in the hour tier are kept"
+        );
         assert_eq!(m.minute_floor, marks.hour_wm);
-        assert!(m.hour_floor <= marks.day_wm, "hour rows not yet in the day tier are kept");
+        assert!(
+            m.hour_floor <= marks.day_wm,
+            "hour rows not yet in the day tier are kept"
+        );
         assert_eq!(m.hour_floor, marks.day_wm);
         // floors never move backwards
         let again = prune_floors(now - 5 * DAY, &ret, &m);
@@ -154,14 +214,36 @@ mod tests {
         assert_eq!(
             s,
             vec![
-                Segment { tier: Tier::Minute, from: T0 + 10 * DAY, to: T0 + 15 * DAY },
-                Segment { tier: Tier::Hour, from: T0 + 5 * DAY, to: T0 + 10 * DAY },
-                Segment { tier: Tier::Day, from: T0, to: T0 + 5 * DAY },
+                Segment {
+                    tier: Tier::Minute,
+                    from: T0 + 10 * DAY,
+                    to: T0 + 15 * DAY
+                },
+                Segment {
+                    tier: Tier::Hour,
+                    from: T0 + 5 * DAY,
+                    to: T0 + 10 * DAY
+                },
+                Segment {
+                    tier: Tier::Day,
+                    from: T0,
+                    to: T0 + 5 * DAY
+                },
             ]
         );
         // a recent range is served by the minute tier only
-        assert_eq!(query_segments(T0 + 12 * DAY, T0 + 13 * DAY, &marks).len(), 1);
+        assert_eq!(
+            query_segments(T0 + 12 * DAY, T0 + 13 * DAY, &marks).len(),
+            1
+        );
         // empty marks: everything from minutes
-        assert_eq!(query_segments(5, 10, &Marks::default()), vec![Segment { tier: Tier::Minute, from: 5, to: 10 }]);
+        assert_eq!(
+            query_segments(5, 10, &Marks::default()),
+            vec![Segment {
+                tier: Tier::Minute,
+                from: 5,
+                to: 10
+            }]
+        );
     }
 }

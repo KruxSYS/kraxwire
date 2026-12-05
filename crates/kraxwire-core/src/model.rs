@@ -89,7 +89,12 @@ pub struct RowKey {
 
 impl RowKey {
     pub fn new(app: &str, host: &str, proto: Proto, rport: u16) -> RowKey {
-        RowKey { app: app.to_string(), host: host.to_string(), proto, rport }
+        RowKey {
+            app: app.to_string(),
+            host: host.to_string(),
+            proto,
+            rport,
+        }
     }
 }
 
@@ -135,7 +140,10 @@ mod tests {
     use super::*;
     #[test]
     fn app_keys_are_canonical() {
-        assert_eq!(app_key(r"C:\Windows\System32\curl.EXE"), r"c:\windows\system32\curl.exe");
+        assert_eq!(
+            app_key(r"C:\Windows\System32\curl.EXE"),
+            r"c:\windows\system32\curl.exe"
+        );
         assert_eq!(app_key("C:/Tools/a.exe"), r"c:\tools\a.exe");
         assert_eq!(app_key("System"), SYSTEM_APP);
         assert_eq!(app_file_name(r"c:\windows\system32\curl.exe"), "curl.exe");

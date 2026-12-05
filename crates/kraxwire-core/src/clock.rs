@@ -36,7 +36,9 @@ pub struct FakeClock {
 
 impl FakeClock {
     pub fn at(secs: i64) -> Arc<FakeClock> {
-        Arc::new(FakeClock { ms: AtomicI64::new(secs * 1000) })
+        Arc::new(FakeClock {
+            ms: AtomicI64::new(secs * 1000),
+        })
     }
     pub fn set(&self, secs: i64) {
         self.ms.store(secs * 1000, Ordering::SeqCst);

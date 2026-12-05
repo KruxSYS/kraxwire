@@ -40,7 +40,14 @@ pub fn run_elevated(exe: &str, args: &str) -> io::Result<()> {
     let exe_w = wide(exe);
     let args_w = wide(args);
     let r = unsafe {
-        ShellExecuteW(None, w!("runas"), PCWSTR(exe_w.as_ptr()), PCWSTR(args_w.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL)
+        ShellExecuteW(
+            None,
+            w!("runas"),
+            PCWSTR(exe_w.as_ptr()),
+            PCWSTR(args_w.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
     };
     // ShellExecute returns a value > 32 on success.
     if (r.0 as isize) > 32 {

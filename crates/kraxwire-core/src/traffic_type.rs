@@ -57,7 +57,9 @@ impl TrafficType {
     }
 
     pub fn from_name(s: &str) -> Option<TrafficType> {
-        TrafficType::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(s) || format!("{t:?}").eq_ignore_ascii_case(s))
+        TrafficType::ALL
+            .into_iter()
+            .find(|t| t.name().eq_ignore_ascii_case(s) || format!("{t:?}").eq_ignore_ascii_case(s))
     }
 }
 

@@ -53,15 +53,25 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
 #[cfg(windows)]
 fn run(cmd: Cmd) -> i32 {
     use kraxwire_core::ipc::{Client, ClientError, ErrorCode, Response};
-    let kind = cmd.pipe.unwrap_or(if cmd.req.is_mutating() { PipeKind::Ctl } else { PipeKind::View });
+    let kind = cmd.pipe.unwrap_or(if cmd.req.is_mutating() {
+        PipeKind::Ctl
+    } else {
+        PipeKind::View
+    });
     let pipe = match kraxwire_win::pipe::connect(kind.pipe_name()) {
         Ok(p) => p,
         Err(e) if e.raw_os_error() == Some(5) => {
-            eprintln!("{kind:?} pipe: access denied ({}); this needs an elevated administrator", kind.pipe_name());
+            eprintln!(
+                "{kind:?} pipe: access denied ({}); this needs an elevated administrator",
+                kind.pipe_name()
+            );
             return 3;
         }
         Err(e) if e.raw_os_error() == Some(2) => {
-            eprintln!("Kraxwire service is not running ({} not found)", kind.pipe_name());
+            eprintln!(
+                "Kraxwire service is not running ({} not found)",
+                kind.pipe_name()
+            );
             return 4;
         }
         Err(e) => {
@@ -76,14 +86,20 @@ fn run(cmd: Cmd) -> i32 {
             return 1;
         }
     };
-    println!("connected to {:?} pipe, service {}", c.pipe_kind, c.service_version);
+    println!(
+        "connected to {:?} pipe, service {}",
+        c.pipe_kind, c.service_version
+    );
     match c.request(cmd.req) {
         Ok(Response::Status(s)) => {
             println!("{}", serde_json::to_string_pretty(&s).unwrap_or_default());
             0
         }
         Ok(other) => {
-            println!("{}", serde_json::to_string_pretty(&other).unwrap_or_default());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&other).unwrap_or_default()
+            );
             0
         }
         Err(ClientError::Service(e)) if e.code == ErrorCode::Forbidden => {
