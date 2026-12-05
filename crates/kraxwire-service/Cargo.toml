@@ -1,0 +1,20 @@
+[package]
+name = "kraxwire-service"
+description = "Kraxwire Windows service (capture, firewall, storage, alerts)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kraxwire-service"
+path = "src/main.rs"
+
+[dependencies]
+kraxwire-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+log.workspace = true
+simplelog.workspace = true
+anyhow.workspace = true
+kraxwire-win.workspace = true
+windows-service = "0.8"

@@ -1,5 +1,6 @@
 # Build outputs (dist/ holds final deliverables: excluded from git, included in "Everything" downloads)
 target/
+target
 build/
 out/
 bin/

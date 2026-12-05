@@ -1,0 +1,19 @@
+[package]
+name = "kraxwire"
+description = "Kraxwire desktop GUI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kraxwire"
+path = "src/main.rs"
+
+[dependencies]
+kraxwire-core.workspace = true
+eframe = { version = "0.38", default-features = false, features = [
+    "default_fonts", "glow", "wgpu", "x11", "wayland", "accesskit",
+] }
+
+[target.'cfg(windows)'.dependencies]
+kraxwire-win.workspace = true

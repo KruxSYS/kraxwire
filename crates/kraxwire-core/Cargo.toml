@@ -1,0 +1,11 @@
+[package]
+name = "kraxwire-core"
+description = "Platform-independent Kraxwire logic: IPC protocol, aggregation, rules, alerts, storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

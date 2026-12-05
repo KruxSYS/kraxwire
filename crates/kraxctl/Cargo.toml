@@ -1,0 +1,13 @@
+[package]
+name = "kraxctl"
+description = "Command-line client for the Kraxwire service (diagnostics and scripted tests)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kraxwire-core.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+kraxwire-win.workspace = true

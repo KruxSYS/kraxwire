@@ -1,0 +1,5 @@
+# Windows binaries are cross-compiled with MinGW (x86_64-pc-windows-gnu); the MSVC toolchain is not
+# available in the build sandbox. Static CRT so the exes depend only on Windows system DLLs.
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+rustflags = ["-C", "target-feature=+crt-static"]

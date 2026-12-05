@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/kraxwire-core",
+    "crates/kraxwire-win",
+    "crates/kraxwire-service",
+    "crates/kraxctl",
+    "crates/kraxwire",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+kraxwire-core = { path = "crates/kraxwire-core" }
+kraxwire-win = { path = "crates/kraxwire-win" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+log = "0.4"
+simplelog = "0.12"
+anyhow = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+
+# Keep dev builds small: line tables for our crates, no debug info for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
