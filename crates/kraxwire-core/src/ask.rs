@@ -173,6 +173,12 @@ impl AskQueue {
         gone
     }
 
+    /// Forget every pending request (the firewall left Ask to connect, so nothing is blocked
+    /// waiting for an answer any more).
+    pub fn clear(&mut self) -> Vec<AskRequest> {
+        std::mem::take(&mut self.pending)
+    }
+
     /// The wall clock went back by `secs`: "Ask later" cooldowns keep their remaining time.
     pub fn shift_deadlines(&mut self, secs: i64) {
         self.cooldown.values_mut().for_each(|until| *until -= secs);
@@ -349,6 +355,16 @@ mod tests {
             q.answer(999, AskDecision::Allow, true),
             Err(AskError::NotPending(999))
         );
+    }
+
+    #[test]
+    fn clear_drops_every_pending_prompt() {
+        let (mut q, _) = queue();
+        q.on_drop(APP, Direction::Out, "1.1.1.1:443", None).unwrap();
+        q.on_drop(r"c:\other.exe", Direction::Out, "1.1.1.1:443", None)
+            .unwrap();
+        assert_eq!(q.clear().len(), 2);
+        assert!(q.pending().is_empty());
     }
 
     #[test]

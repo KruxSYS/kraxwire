@@ -636,6 +636,24 @@ fn on_clock_back(inner: &mut Inner, back: i64) {
     }
 }
 
+/// Pending Ask prompts only make sense while Ask to connect is in force: leaving the mode or
+/// turning the firewall off unblocks those apps, so their prompts are dropped (found on the
+/// VM: a prompt from Ask mode reappeared in Click to Block, where answering it made no sense).
+fn drop_stale_asks(inner: &mut Inner) -> Vec<kraxwire_core::ask::AskRequest> {
+    let st = inner.rules.state();
+    if st.enabled && st.mode == FirewallMode::AskToConnect {
+        return Vec::new();
+    }
+    let gone = inner.ask.clear();
+    if !gone.is_empty() {
+        log::info!(
+            "{} pending Ask prompts dropped (left Ask to connect)",
+            gone.len()
+        );
+    }
+    gone
+}
+
 /// Drop expired rules and Ask cooldowns; returns whether filters changed.
 fn expire_rules(inner: &mut Inner) -> bool {
     let gone: Vec<Rule> = inner.rules.expire();
@@ -1155,6 +1173,18 @@ struct SvcHandler {
     topics: Arc<Mutex<Vec<Topic>>>,
 }
 
+impl SvcHandler {
+    /// Tell the GUIs that these prompts are gone (no decision: they were dropped).
+    fn broadcast_resolved(&self, gone: Vec<kraxwire_core::ask::AskRequest>) {
+        for r in gone {
+            self.shared.broadcast(Event::AskResolved {
+                ask_id: r.id,
+                decision: None,
+            });
+        }
+    }
+}
+
 impl Handler for SvcHandler {
     fn handle(&mut self, kind: PipeKind, req: Request) -> Result<Response, IpcError> {
         match req {
@@ -1283,6 +1313,7 @@ impl Handler for SvcHandler {
                 let state = inner.rules.state().clone();
                 inner.db.save_fw_state(&state).map_err(db_err)?;
                 reconcile_filters(&mut inner);
+                let dropped = drop_stale_asks(&mut inner);
                 if !change.created.is_empty() {
                     log::info!(
                         "mode {mode:?}: {} known apps permitted automatically",
@@ -1291,6 +1322,7 @@ impl Handler for SvcHandler {
                 }
                 log::info!("firewall mode set to {mode:?}");
                 drop(inner);
+                self.broadcast_resolved(dropped);
                 Ok(firewall_changed(&self.shared, change.created))
             }
             Request::SetFirewallEnabled { on } => {
@@ -1299,8 +1331,10 @@ impl Handler for SvcHandler {
                 let state = inner.rules.state().clone();
                 inner.db.save_fw_state(&state).map_err(db_err)?;
                 reconcile_filters(&mut inner);
+                let dropped = drop_stale_asks(&mut inner);
                 log::info!("firewall {}", if on { "enabled" } else { "disabled" });
                 drop(inner);
+                self.broadcast_resolved(dropped);
                 Ok(firewall_changed(&self.shared, vec![]))
             }
             Request::SetRule {
