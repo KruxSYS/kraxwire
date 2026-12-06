@@ -1998,6 +1998,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kraxwire-update"
+version = "1.0.1"
+dependencies = [
+ "kraxwire-core",
+ "kraxwire-win",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows 0.61.3",
+ "windows-service",
+]
+
+[[package]]
 name = "kraxwire-win"
 version = "1.0.1"
 dependencies = [

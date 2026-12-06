@@ -6,6 +6,7 @@ members = [
     "crates/kraxwire-service",
     "crates/kraxctl",
     "crates/kraxwire",
+    "crates/kraxwire-update",
 ]
 
 [workspace.package]

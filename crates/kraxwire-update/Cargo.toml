@@ -1,0 +1,29 @@
+[package]
+name = "kraxwire-update"
+description = "Kraxwire updater: fetches the newest setup.exe from the release server, verifies it and runs it silently"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kraxwire-update"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+kraxwire-core.workspace = true
+kraxwire-win.workspace = true
+windows-service = "0.8"
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_Networking_WinHttp",
+] }

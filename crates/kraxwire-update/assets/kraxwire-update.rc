@@ -1,0 +1,30 @@
+// Windows resources for kraxwire-update.exe, compiled by build.rs with MinGW windres.
+// The icon is the app's (crates/kraxwire/assets/kraxwire.ico, from scripts/brand/make-icons.sh).
+1 ICON "../../kraxwire/assets/kraxwire.ico"
+1 24 "kraxwire-update.manifest"
+
+1 VERSIONINFO
+FILEVERSION KRAX_VER_MAJOR, KRAX_VER_MINOR, KRAX_VER_PATCH, 0
+PRODUCTVERSION KRAX_VER_MAJOR, KRAX_VER_MINOR, KRAX_VER_PATCH, 0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "KruxSYS"
+      VALUE "FileDescription", "Kraxwire updater by KruxSYS"
+      VALUE "FileVersion", KRAX_VER_STR
+      VALUE "InternalName", "kraxwire-update"
+      VALUE "OriginalFilename", "kraxwire-update.exe"
+      VALUE "ProductName", "Kraxwire"
+      VALUE "ProductVersion", KRAX_VER_STR
+      VALUE "LegalCopyright", "KruxSYS"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
