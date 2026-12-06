@@ -8,8 +8,7 @@ extracted from the GlassWire binary and GUI memory dump:
   * the UI strings of each page (`analysis/qm/de_de.tsv`, source column),
   * the page structure documented in analysis.md §7 and §11.
 It is labelled as such on every board. The right panel is Kraxwire on the Windows 11 VM (release
-build, `screenshots/final/` and `screenshots/m12/`), except the mode-switcher board, whose keep-rules
-dialog was only captured in the Linux demo (M9).
+build, `screenshots/final/` and `screenshots/m12/`) on every board.
 
 Usage (needs Pillow and cairosvg, e.g. /work/kraxwire-tools/venv):
   python make_compare.py <analysis dir> <screenshots dir> <fonts dir> <out dir>
@@ -289,7 +288,7 @@ p.box([166, 206, 594, 242], fill=BTN, r=4)
 p.text((176, 216), "Use current firewall rules. All currently blocked apps will stay blocked.", "s")
 p.text((166, 256), "Tray: Firewall On / Off, Snooze, Show/Hide GlassWire", "s", DIM)
 p.strings("TrayMenu strings", qm("TrayMenu"), 340)
-board("mode-switcher", p, "m9/firewall-mode-dialog.png", "Mode switcher + keep-rules dialog (Linux demo, M9)", crop=(0, 0, 1280, 520))
+board("mode-switcher", p, "final/mode-switcher-dialog-vm.png", "Mode switcher + keep-rules dialog, Windows 11 VM", crop=(0, 0, 1280, 520))
 
 
 # ---- settings (GlassWire's SettingsDialog: section list on the left, the General page on the right)
