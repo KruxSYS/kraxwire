@@ -26,6 +26,9 @@ if (-not $admin) {
     exit $p.ExitCode
 }
 
+# Never sit in the folder we are about to delete (it would stay behind, "in use").
+Set-Location $env:TEMP
+
 # The service exe that is registered (falls back to the one next to this script).
 $service = Join-Path $InstallDir 'kraxwire-service.exe'
 if (-not (Test-Path $service)) { $service = Join-Path $PSScriptRoot 'kraxwire-service.exe' }
