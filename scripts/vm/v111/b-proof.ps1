@@ -16,7 +16,11 @@ function J($a) { & $ctl @a | Out-String | ConvertFrom-Json }
 function A5Text { (& $ctl alerts --type ask --limit 1000 | Out-String) }
 function A5 { @([regex]::Matches((A5Text), '(?m)^#\d+')) }
 function A5System { $t = (A5Text) -replace '\s+', ' '; @([regex]::Matches($t, '(?i)\bsystem wants to connect')) }
-function Smb($n) { 1..$n | % { net view \\host.lan 2>&1 | Out-Null; Get-ChildItem \\host.lan\Data -ErrorAction SilentlyContinue | Select-Object -First 1 | Out-Null; Start-Sleep 2 } }
+# One SMB round = `net view` (exit 0) + a listing of \\host.lan\Data; counts what worked, so the
+# Ask-mode result is recorded and not only the Block-all one.
+$script:smbOk = 0; $script:smbFail = 0
+function Smb($n) { 1..$n | % { net view \\host.lan 2>&1 | Out-Null; $nv = $LASTEXITCODE -eq 0; $ls = @(Get-ChildItem \\host.lan\Data -ErrorAction SilentlyContinue).Count -gt 0; if ($nv -and $ls) { $script:smbOk++ } else { $script:smbFail++ }; Start-Sleep 2 } }
+function SmbReport($label) { "SMB $label`: $script:smbOk rounds OK, $script:smbFail failed"; $script:smbOk = 0; $script:smbFail = 0 }
 
 "--- before: $(& "$K\kraxwire-service.exe" --version); system rules: $(@((J @('rules')).rules | ? { $_.app -eq 'system' }).Count)"
 $pos0 = (Get-Item $log).Length
@@ -40,6 +44,7 @@ $sysf = @($fx.wfpdiag.filters.item + $fx.filters.item | ? { $_ -and $_.displayDa
 "WFP Kraxwire EssentialPermit filters with ALE_APP_ID = System: $($sysf.Count) (layers: $(($sysf | % { $_.layerKey }) -join ', '))"
 "SMB loop ~2 min..."; $sw = [Diagnostics.Stopwatch]::StartNew()   # monotonic (the VM clock can jump)
 while ($sw.Elapsed.TotalSeconds -lt 120) { Smb 1 }
+SmbReport "in Ask to connect"
 $q = @((J @('ask')).pending)
 "queue after SMB: $($q.Count); System entries: $(@($q | ? { $_.app -eq 'system' }).Count)"
 "A5 alerts: $a5Before -> $((A5).Count); A5 for system (all time, incl. 1.1.0 baseline): $((A5System).Count)"
@@ -57,6 +62,7 @@ $pos2 = (Get-Item $log).Length
 $ok = Test-Path \\host.lan\Data; net view \\host.lan 2>&1 | Select-Object -First 1
 "SMB in Block all: Test-Path \\host.lan\Data = $ok"
 Smb 5
+SmbReport "in Block all"
 "queue in Block all: $(@((J @('ask')).pending).Count); 'ask to connect: system' lines: $(@(LogSince $pos2 | Select-String 'ask to connect: system').Count)"
 "--- restore"
 & $ctl mode click | Out-Null

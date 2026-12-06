@@ -11,7 +11,11 @@ function J($a) { & $ctl @a | Out-String | ConvertFrom-Json }
 function A5Text { (& $ctl alerts --type ask --limit 1000 | Out-String) }
 function A5 { @([regex]::Matches((A5Text), '(?m)^#\d+')) }
 function A5System { $t = (A5Text) -replace '\s+', ' '; @([regex]::Matches($t, '(?i)\bsystem wants to connect')) }
-function Smb($n) { 1..$n | % { net view \\host.lan 2>&1 | Out-Null; Get-ChildItem \\host.lan\Data -ErrorAction SilentlyContinue | Select-Object -First 1 | Out-Null; Start-Sleep 2 } }
+# One SMB round = `net view` (exit 0) + a listing of \\host.lan\Data; counts what worked, so the
+# Ask-mode result is recorded and not only the Block-all one.
+$script:smbOk = 0; $script:smbFail = 0
+function Smb($n) { 1..$n | % { net view \\host.lan 2>&1 | Out-Null; $nv = $LASTEXITCODE -eq 0; $ls = @(Get-ChildItem \\host.lan\Data -ErrorAction SilentlyContinue).Count -gt 0; if ($nv -and $ls) { $script:smbOk++ } else { $script:smbFail++ }; Start-Sleep 2 } }
+function SmbReport($label) { "SMB $label`: $script:smbOk rounds OK, $script:smbFail failed"; $script:smbOk = 0; $script:smbFail = 0 }
 # Service log lines since 1.1.1 started (the step-B upgrade).
 function Since111 { $l = @(Get-Content $log); $i = ($l | Select-String "Kraxwire service 1.1.1 started" | Select-Object -Last 1).LineNumber; $l[($i - 1)..($l.Count - 1)] }
 
@@ -24,6 +28,7 @@ Remove-Item "$W\fwtest.flag" -ErrorAction SilentlyContinue
 "mode now: $((J @('status')).mode)"
 "Ask-mode SMB ran in step B from 05:51:18 UTC until stopped; 5 more rounds now"
 Smb 5
+SmbReport "in Ask to connect"
 $q = @((J @('ask')).pending)
 "queue: $($q.Count) [" + (($q | % { $_.app }) -join "; ") + "]; System entries: $(@($q | ? { $_.app -eq 'system' }).Count)"
 $s = Since111
@@ -41,6 +46,7 @@ $n0 = @(Since111 | Select-String 'ask to connect: system').Count
 "SMB in Block all: Test-Path \\host.lan\Data = $(Test-Path \\host.lan\Data)"
 net view \\host.lan 2>&1 | Select-Object -First 3
 Smb 5
+SmbReport "in Block all"
 "queue in Block all: $(@((J @('ask')).pending).Count); new 'ask to connect: system' lines: $(@(Since111 | Select-String 'ask to connect: system').Count - $n0)"
 "--- restore"
 & $ctl mode click | Out-Null
