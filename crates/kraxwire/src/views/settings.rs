@@ -30,7 +30,17 @@ pub struct SettingsView {
     confirm_clear: Option<(i64, &'static str)>,
     /// Renderer in use (window), shown in About.
     pub renderer: String,
+    /// Essentials "Browse…": the dialog runs on its own thread; its answer lands here.
+    browse: std::sync::Arc<std::sync::Mutex<Option<BrowseResult>>>,
+    browsing: bool,
+    /// "Check for updates" result (written by its thread).
+    update: std::sync::Arc<std::sync::Mutex<Option<crate::update::UpdateState>>>,
+    /// The VirusTotal key being typed (never stored in plain text).
+    vt_key_input: String,
 }
+
+/// What the Browse dialog returned: a path, cancelled, or an error.
+type BrowseResult = Result<Option<String>, String>;
 
 const UNITS: [(&str, u64); 3] = [("MB", 1 << 20), ("GB", 1 << 30), ("TB", 1 << 40)];
 
@@ -93,6 +103,18 @@ impl SettingsView {
         if self.autostart.is_none() {
             self.autostart = Some(crate::autostart::query());
         }
+        if let Some(r) = self.browse.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            self.browsing = false;
+            match r {
+                Ok(Some(p)) => self.new_essential = p,
+                Ok(None) => {}
+                Err(e) => self.notice = Some((format!("Browse: {e}"), true)),
+            }
+        }
+    }
+
+    fn autostart_on(&self) -> bool {
+        self.autostart == Some(Some(true))
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, be: &Backend) {
@@ -185,6 +207,19 @@ impl SettingsView {
                 }
             });
         });
+        let hint = be.model().settings_hint.clone();
+        if let Some(h) = hint {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("\u{2139} {h}")).color(theme::WARN));
+                if ui
+                    .add(egui::Button::new("\u{2715}").frame(false))
+                    .on_hover_text("Dismiss")
+                    .clicked()
+                {
+                    be.model().settings_hint = None;
+                }
+            });
+        }
         if let Some((n, true)) = self.notice.clone() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("\u{2715} {n}")).color(theme::DANGER));
@@ -229,7 +264,10 @@ impl SettingsView {
                                     self.data_plan(ui, &mut d);
                                     self.history(ui, &mut d);
                                     self.essentials(ui);
+                                    self.protection(ui, &mut d);
                                 });
+                                self.updates(ui, be);
+                                ui.add_enabled_ui(can_change, |ui| self.virustotal(ui, &mut d));
                                 self.about(ui, can_change);
                             },
                         );
@@ -243,7 +281,10 @@ impl SettingsView {
                         self.data_plan(ui, &mut d);
                         self.history(ui, &mut d);
                         self.essentials(ui);
+                        self.protection(ui, &mut d);
                     });
+                    self.updates(ui, be);
+                    ui.add_enabled_ui(can_change, |ui| self.virustotal(ui, &mut d));
                     self.about(ui, can_change);
                 }
             });
@@ -266,7 +307,13 @@ impl SettingsView {
                     .changed()
                     {
                         match crate::autostart::set(v) {
-                            Ok(()) => self.autostart = Some(Some(v)),
+                            Ok(()) => {
+                                self.autostart = Some(Some(v));
+                                // The startup gate needs Start with Windows (save to apply).
+                                if !v {
+                                    d.startup_gate = false;
+                                }
+                            }
                             Err(e) => {
                                 self.notice = Some((format!("Start with Windows: {e}"), true))
                             }
@@ -602,9 +649,27 @@ impl SettingsView {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.new_essential)
                         .hint_text(r"C:\Path\to\app.exe")
-                        .desired_width(ui.available_width() - 70.0),
+                        .desired_width(ui.available_width() - 150.0),
                 );
                 let p = self.new_essential.trim().to_string();
+                if ui
+                    .add_enabled(
+                        cfg!(windows) && !self.browsing,
+                        egui::Button::new("Browse\u{2026}"),
+                    )
+                    .on_hover_text("Pick a program (.exe)")
+                    .on_disabled_hover_text("Windows only")
+                    .clicked()
+                {
+                    self.browsing = true;
+                    let slot = self.browse.clone();
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let r = pick_exe();
+                        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                        ctx.request_repaint();
+                    });
+                }
                 if ui
                     .add_enabled(!p.is_empty(), egui::Button::new("Add"))
                     .clicked()
@@ -619,11 +684,158 @@ impl SettingsView {
         });
     }
 
-    /// 08 About: the mark, "Kraxwire by KruxSYS", version and build line, renderer, rights.
+    /// 08 Firewall protection (1.2.0): local connections and the startup gate.
+    fn protection(&mut self, ui: &mut egui::Ui, d: &mut Settings) {
+        let autostart = self.autostart_on();
+        section(ui, "08", "Firewall protection", |ui| {
+            crate::views::toggle(ui, &mut d.allow_local, "Allow all local connections");
+            note(
+                ui,
+                "Never prompt for or block traffic to this PC, the local network (10/8, \
+                 172.16/12, 192.168/16, link-local), multicast and broadcast, in every mode and \
+                 even for blocked apps.",
+            );
+            ui.add_space(6.0);
+            ui.add_enabled_ui(autostart, |ui| {
+                crate::views::toggle(
+                    ui,
+                    &mut d.startup_gate,
+                    "Block connections at startup until Kraxwire is ready",
+                )
+                .on_disabled_hover_text("Needs Start with Windows (General).");
+            });
+            note(
+                ui,
+                "While Windows starts, only loopback, DNS, DHCP, Kraxwire and your firewall \
+                 essentials (and local traffic if allowed above) may connect, until the \
+                 Kraxwire service has applied your rules. If the service cannot start, only \
+                 that essential traffic works until it does.",
+            );
+            if !autostart {
+                note(ui, "Turn on Start with Windows to use it.");
+            }
+        });
+    }
+
+    /// 09 Updates (1.2.0): ask the release server for a newer version; Install runs the updater.
+    fn updates(&mut self, ui: &mut egui::Ui, be: &Backend) {
+        use crate::update::UpdateState;
+        let state = self
+            .update
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        section(ui, "09", "Updates", |ui| {
+            ui.horizontal(|ui| {
+                let busy = state == Some(UpdateState::Checking);
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Check for updates"))
+                    .clicked()
+                {
+                    *self.update.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(UpdateState::Checking);
+                    let slot = self.update.clone();
+                    let ctx = ui.ctx().clone();
+                    let demo = be.demo();
+                    std::thread::spawn(move || {
+                        let site = crate::update::site();
+                        let r = crate::update::check(crate::web::client(demo).as_mut(), &site);
+                        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                        ctx.request_repaint();
+                    });
+                }
+                if busy {
+                    ui.spinner();
+                }
+                if let Some(st) = &state {
+                    let c = match st {
+                        UpdateState::Available(_) => theme::ACCENT,
+                        UpdateState::Error(_) => theme::DANGER,
+                        UpdateState::UpToDate(_) => theme::OK,
+                        UpdateState::Checking => theme::TEXT_DIM,
+                    };
+                    ui.label(RichText::new(st.text()).color(c));
+                }
+            });
+            if let Some(UpdateState::Available(v)) = &state {
+                if ui
+                    .add(crate::views::primary_button(&format!("Install {v}")))
+                    .on_hover_text(
+                        "Runs kraxwire-update.exe (administrator): it downloads the setup, \
+                         checks its SHA-256 and installs it silently, then restarts Kraxwire.",
+                    )
+                    .clicked()
+                {
+                    if let Err(e) = crate::update::install() {
+                        self.notice = Some((e, true));
+                    }
+                }
+            }
+            note(ui, &format!("Release server: {}", crate::update::site()));
+        });
+    }
+
+    /// 10 VirusTotal (1.2.0): the API key, stored DPAPI-encrypted for this Windows user.
+    fn virustotal(&mut self, ui: &mut egui::Ui, d: &mut Settings) {
+        section(ui, "10", "VirusTotal", |ui| {
+            note(
+                ui,
+                "Right-click an app (Firewall or Usage) and choose Analyse on VirusTotal. The \
+                 free API key from your virustotal.com profile allows 4 lookups a minute.",
+            );
+            let stored = d
+                .vt_key_dpapi
+                .as_deref()
+                .and_then(crate::secret::unprotect)
+                .is_some();
+            ui.horizontal(|ui| {
+                row_label(
+                    ui,
+                    if stored {
+                        "API key (stored, encrypted)"
+                    } else if d.vt_key_dpapi.is_some() {
+                        "API key (another user's)"
+                    } else {
+                        "API key"
+                    },
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.vt_key_input)
+                        .password(true)
+                        .hint_text(if stored {
+                            "\u{2022}\u{2022}\u{2022}\u{2022}"
+                        } else {
+                            "Paste your key"
+                        })
+                        .desired_width(220.0),
+                );
+                let k = self.vt_key_input.trim().to_string();
+                if ui
+                    .add_enabled(k.len() >= 32, egui::Button::new("Set"))
+                    .on_hover_text("Then Save")
+                    .clicked()
+                {
+                    match crate::secret::protect(&k) {
+                        Ok(blob) => d.vt_key_dpapi = Some(blob),
+                        Err(e) => self.notice = Some((e, true)),
+                    }
+                    self.vt_key_input.clear();
+                }
+                if ui
+                    .add_enabled(d.vt_key_dpapi.is_some(), egui::Button::new("Remove"))
+                    .clicked()
+                {
+                    d.vt_key_dpapi = None;
+                }
+            });
+        });
+    }
+
+    /// 11 About: the mark, "Kraxwire by KruxSYS", version and build line, renderer, rights.
     fn about(&mut self, ui: &mut egui::Ui, can_change: bool) {
         crate::views::card_featured(ui, |ui| {
             ui.set_width(ui.available_width());
-            crate::views::section_title(ui, "08", "About");
+            crate::views::section_title(ui, "11", "About");
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 theme::logo(ui, 56.0);
@@ -705,6 +917,22 @@ impl SettingsView {
     pub fn dialog_open(&self) -> bool {
         self.confirm_clear.is_some()
     }
+}
+
+/// A small explanatory line under a setting.
+fn note(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).small().color(theme::TEXT_DIM)).wrap());
+}
+
+/// The native "Open" dialog for a program (Windows).
+#[cfg(windows)]
+fn pick_exe() -> Result<Option<String>, String> {
+    kraxwire_win::dialog::pick_exe("Choose an essential program")
+}
+
+#[cfg(not(windows))]
+fn pick_exe() -> Result<Option<String>, String> {
+    Ok(None)
 }
 
 fn scale_label(s: GraphScale) -> &'static str {

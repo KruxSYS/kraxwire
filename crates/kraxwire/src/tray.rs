@@ -113,14 +113,15 @@ mod imp {
             let (tx, rx) = unbounded::<TrayAction>();
             let fw_on = CheckMenuItem::with_id("fw-on", "On", true, true, None);
             let fw_off = CheckMenuItem::with_id("fw-off", "Off", true, false, None);
+            // Same order as FirewallMode::ORDER: Ask to connect first (1.2.0).
             let modes = vec![
                 (
-                    FirewallMode::ClickToBlock,
-                    CheckMenuItem::with_id("mode-click", "Click to Block", true, true, None),
+                    FirewallMode::AskToConnect,
+                    CheckMenuItem::with_id("mode-ask", "Ask to Connect", true, true, None),
                 ),
                 (
-                    FirewallMode::AskToConnect,
-                    CheckMenuItem::with_id("mode-ask", "Ask to Connect", true, false, None),
+                    FirewallMode::ClickToBlock,
+                    CheckMenuItem::with_id("mode-click", "Click to Block", true, false, None),
                 ),
                 (
                     FirewallMode::BlockAll,

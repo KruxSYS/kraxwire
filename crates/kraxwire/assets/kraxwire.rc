@@ -1,6 +1,11 @@
 // Windows resources for kraxwire.exe, compiled by build.rs with MinGW windres.
 // The icon is generated from assets/brand/*.svg by scripts/brand/make-icons.sh.
 1 ICON "kraxwire.ico"
+// The application manifest (1.2.0): requireAdministrator, so the app starts elevated and can
+// change the firewall (the "Start with Windows" task runs it with highest privileges, without a
+// UAC prompt), per-monitor DPI v2 and common controls v6. No XML comments in it: a double
+// hyphen inside one makes the manifest invalid and Windows refuses to start the exe.
+1 24 "kraxwire.manifest"
 
 1 VERSIONINFO
 FILEVERSION KRAX_VER_MAJOR, KRAX_VER_MINOR, KRAX_VER_PATCH, 0

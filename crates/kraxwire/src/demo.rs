@@ -616,6 +616,12 @@ impl DemoService {
                     .map_err(|e| bad(e.to_string()))?;
                 Response::Ok
             }
+            Request::DeleteApp { app } => {
+                let k = kraxwire_core::model::app_key(&app);
+                self.rules.delete_app(&k);
+                self.db.hide_app(&k).map_err(|e| err(e.to_string()))?;
+                Response::Changed { created: vec![] }
+            }
             Request::ResetFirewall => {
                 self.rules.reset();
                 Response::Ok
@@ -659,6 +665,7 @@ impl DemoService {
                 Response::Ok
             }
             Request::SetSettings { settings } => {
+                self.rules.set_allow_local(settings.allow_local);
                 self.settings = settings;
                 Response::Ok
             }

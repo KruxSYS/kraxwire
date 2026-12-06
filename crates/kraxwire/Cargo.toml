@@ -18,6 +18,8 @@ eframe = { version = "0.38", default-features = false, features = [
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 crossbeam-channel = "0.5"
 serde_json.workspace = true
+sha2 = "0.10"
+kraxwire-update = { path = "../kraxwire-update" }
 
 [target.'cfg(windows)'.dependencies]
 kraxwire-win.workspace = true

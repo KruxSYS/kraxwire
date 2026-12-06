@@ -115,7 +115,8 @@ impl UsageView {
 
         let (usage, settings) = {
             let m = be.model();
-            (m.usage.clone(), m.settings.clone())
+            // The cached result for this exact query draws at once after a switch.
+            (m.usage_matching(&q), m.settings.clone())
         };
         // ---- totals: one readout strip (site `.readouts`), then the data plan (U11)
         ui.horizontal_top(|ui| {
@@ -300,7 +301,7 @@ impl UsageView {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for e in &u.entries {
-                    crate::views::list_row(
+                    let row = crate::views::list_row(
                         ui,
                         ui.scope_id().with(("usage-row", &e.key)),
                         false,
@@ -349,6 +350,15 @@ impl UsageView {
                             }
                         },
                     );
+                    // 1.2.0: an app row can be analysed on VirusTotal (right click).
+                    if q.group == UsageGroup::App && kraxwire_core::rules::is_file_key(&e.key) {
+                        row.context_menu(|ui| {
+                            if ui.button("Analyse on VirusTotal").clicked() {
+                                be.vt_analyse(&e.key);
+                                ui.close();
+                            }
+                        });
+                    }
                 }
             });
     }
@@ -408,7 +418,8 @@ impl UsageView {
     fn export_csv(&self, be: &Backend) -> String {
         let (u, q) = {
             let m = be.model();
-            (m.usage.clone(), be.wants().usage)
+            let q = be.wants().usage;
+            (m.usage_matching(&q), q)
         };
         let Some(u) = u else {
             return "Nothing to export yet.".into();

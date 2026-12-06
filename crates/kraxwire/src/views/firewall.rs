@@ -30,6 +30,8 @@ pub struct FirewallView {
     /// table the order is frozen (see [`stable_order`]).
     shown_order: Vec<String>,
     last_table_rect: Option<egui::Rect>,
+    /// App waiting for the "Delete from firewall" confirmation (1.2.0).
+    delete: Option<String>,
 }
 
 /// Row order for the app table. Normally `fresh` (busiest first, current list filter). While
@@ -57,11 +59,16 @@ pub fn stable_order(
 }
 
 /// Why an app cannot be blocked (mirrors the service's check; the service has the final say).
+/// Id of the app search field (fixed, see its use).
+pub fn search_id() -> egui::Id {
+    egui::Id::unique("kraxwire-fw-search")
+}
+
 pub fn unblockable(app: &str) -> Option<&'static str> {
     match app_file_name(app) {
         "system" => Some("System can't be blocked."),
         "msmpeng.exe" => Some("Antimalware Service Executable can't be blocked."),
-        "kraxwire.exe" | "kraxwire-service.exe" | "kraxctl.exe" => {
+        "kraxwire.exe" | "kraxwire-service.exe" | "kraxctl.exe" | "kraxwire-update.exe" => {
             Some("Kraxwire can't be blocked.")
         }
         _ => None,
@@ -144,18 +151,10 @@ impl FirewallView {
                     self.request(FwAction::Enable(v), state.enabled, state.mode, be);
                 }
                 ui.add_space(8.0);
-                let modes = [
-                    FirewallMode::ClickToBlock,
-                    FirewallMode::AskToConnect,
-                    FirewallMode::BlockAll,
-                ];
+                let modes = FirewallMode::ORDER;
                 let active = modes.iter().position(|m| *m == state.mode).unwrap_or(0);
                 ui.add_enabled_ui(can_change && on, |ui| {
-                    if let Some(i) = segmented(
-                        ui,
-                        &["Click to Block", "Ask to Connect", "Block All"],
-                        active,
-                    ) {
+                    if let Some(i) = segmented(ui, &modes.map(mode_name), active) {
                         self.request(FwAction::Mode(modes[i]), state.enabled, state.mode, be);
                     }
                 })
@@ -281,8 +280,12 @@ impl FirewallView {
                 {
                     self.search.clear();
                 }
+                // A fixed id: the "✕" above only exists while there is a search, and with an
+                // automatic id its appearance on the first keystroke gave the field a new id,
+                // which dropped the keyboard focus (1.2.0 fix).
                 ui.add(
                     egui::TextEdit::singleline(&mut self.search)
+                        .id(search_id())
                         .hint_text("Search apps")
                         .desired_width(180.0),
                 );
@@ -523,6 +526,27 @@ impl FirewallView {
                             if resp.clicked() {
                                 select = Some(k.clone());
                             }
+                            let file = kraxwire_core::rules::is_file_key(k);
+                            resp.context_menu(|ui| {
+                                if ui
+                                    .add_enabled(file, egui::Button::new("Analyse on VirusTotal"))
+                                    .clicked()
+                                {
+                                    be.vt_analyse(k);
+                                    ui.close();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        can_change && file && !essential,
+                                        egui::Button::new("Delete from firewall\u{2026}"),
+                                    )
+                                    .on_disabled_hover_text(delete_blocker(can_change, essential))
+                                    .clicked()
+                                {
+                                    self.delete = Some(k.clone());
+                                    ui.close();
+                                }
+                            });
                             if let Some((ni, no)) = action {
                                 if ni == RuleAction::Default
                                     && no == RuleAction::Default
@@ -549,14 +573,23 @@ impl FirewallView {
                 ui.set_clip_rect(pane_rect.intersect(ui.clip_rect()));
                 if let Some(k) = self.selected.clone() {
                     let my_conns: Vec<_> = conns.iter().filter(|c| c.app == k).cloned().collect();
-                    detail_pane(
+                    let essential =
+                        k == "system" || state.essentials.contains(&k) || unblockable(&k).is_some();
+                    let act = detail_pane(
                         ui,
                         &k,
                         info_of(&k),
                         rule_of.get(k.as_str()).copied(),
                         traffic.get(&k).copied().unwrap_or((0, 0)),
                         &my_conns,
+                        can_change && !essential,
+                        delete_blocker(can_change, essential),
                     );
+                    match act {
+                        Some(DetailAction::VirusTotal) => be.vt_analyse(&k),
+                        Some(DetailAction::Delete) => self.delete = Some(k.clone()),
+                        None => {}
+                    }
                 } else {
                     crate::views::empty_state(
                         ui,
@@ -683,7 +716,7 @@ impl FirewallView {
 
     /// A confirmation dialog is open.
     pub fn dialog_open(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.delete.is_some()
     }
 
     /// Clear the selected app (Esc); false if nothing was selected.
@@ -696,6 +729,31 @@ impl FirewallView {
     /// bar and the tray can ask too.
     pub fn dialogs(&mut self, ctx: &egui::Context, be: &Backend) {
         use crate::views::{confirm, Choice, Kind};
+        if let Some(app) = self.delete.clone() {
+            let name = theme::app_name(&app);
+            if let Some(c) = confirm(
+                ctx,
+                "fw-delete",
+                "CONFIRM / DELETE APP",
+                &format!("Delete {name} from the firewall?"),
+                &format!(
+                    "Its firewall rules and filters are removed and it leaves the app list. \
+                     Its usage history stays. If {name} connects again it comes back as a new \
+                     app, and Ask to connect asks about it again."
+                ),
+                None,
+                &[("Delete", "", Kind::Danger)],
+            ) {
+                if c == Choice::Button(0) {
+                    be.send(Request::DeleteApp { app: app.clone() });
+                    if self.selected.as_deref() == Some(app.as_str()) {
+                        self.selected = None;
+                    }
+                }
+                self.delete = None;
+            }
+            return;
+        }
         let Some(p) = self.pending else {
             return;
         };
@@ -835,6 +893,25 @@ pub fn mode_name(m: FirewallMode) -> &'static str {
 }
 
 /// Selected app: identity, rule, traffic and its current connections.
+/// Why "Delete from firewall" is unavailable (tooltip).
+fn delete_blocker(can_change: bool, essential: bool) -> &'static str {
+    if !can_change {
+        NEEDS_ADMIN
+    } else if essential {
+        "System, essentials and Kraxwire itself can't be deleted."
+    } else {
+        "Only programs (.exe files) can be deleted."
+    }
+}
+
+/// A button in the detail pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DetailAction {
+    VirusTotal,
+    Delete,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn detail_pane(
     ui: &mut egui::Ui,
     key: &str,
@@ -842,7 +919,10 @@ fn detail_pane(
     rule: Option<&Rule>,
     traffic: (u64, u64),
     conns: &[kraxwire_core::ipc::Connection],
-) {
+    can_delete: bool,
+    delete_why_not: &str,
+) -> Option<DetailAction> {
+    let mut action = None;
     card(ui, |ui| {
         ui.set_min_size(Vec2::new(
             ui.available_width(),
@@ -913,6 +993,35 @@ fn detail_pane(
             ),
         };
         row(ui, "Rule", &rule_text, false);
+        if kraxwire_core::rules::is_file_key(key) {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Analyse on VirusTotal")
+                    .on_hover_text("Look the program up by its SHA-256 on virustotal.com")
+                    .clicked()
+                {
+                    action = Some(DetailAction::VirusTotal);
+                }
+                if ui
+                    .add_enabled(
+                        can_delete,
+                        crate::views::tone_button(
+                            "Delete from firewall\u{2026}",
+                            crate::views::Tone::Danger,
+                        ),
+                    )
+                    .on_disabled_hover_text(delete_why_not)
+                    .on_hover_text(
+                        "Remove its rules and filters. It comes back as a new app when it \
+                         connects again.",
+                    )
+                    .clicked()
+                {
+                    action = Some(DetailAction::Delete);
+                }
+            });
+        }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label(theme::label("Connections"));
@@ -953,6 +1062,7 @@ fn detail_pane(
                     });
             });
     });
+    action
 }
 
 /// Width of the Status column: fits the longest badge ("BLOCKED OUT"); the full status
@@ -1169,6 +1279,45 @@ mod tests {
             "Blocked (Block All)"
         );
         assert_eq!(status_text(None, true, BlockAll, true).0, "Essential");
+    }
+
+    /// Req 3 (1.2.0): typing into the app search keeps the keyboard focus, also on the first
+    /// keystroke that makes the clear button appear.
+    #[test]
+    fn the_search_field_keeps_focus_while_typing() {
+        let be = crate::backend::Backend::start(true, || {});
+        be.set_wants(|w| w.tab = crate::backend::Tab::Firewall);
+        let t0 = std::time::Instant::now();
+        while be.model().fw_state.is_none() || be.model().apps.is_empty() {
+            assert!(t0.elapsed().as_secs() < 10, "demo data never arrived");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let ctx = egui::Context::default();
+        let mut view = FirewallView::new();
+        let frame = |events: Vec<egui::Event>, view: &mut FirewallView| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| view.ui(ui, &be))
+                .drop_without_applying_deltas();
+        };
+        frame(vec![], &mut view);
+        ctx.memory_mut(|m| m.request_focus(search_id()));
+        frame(vec![], &mut view);
+        for ch in ["c", "u", "r", "l"] {
+            frame(vec![egui::Event::Text(ch.into())], &mut view);
+            assert!(
+                ctx.memory(|m| m.has_focus(search_id())),
+                "focus kept after typing {ch:?} (search {:?})",
+                view.search
+            );
+        }
+        assert_eq!(view.search, "curl");
     }
 
     #[test]

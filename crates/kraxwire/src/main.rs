@@ -16,9 +16,13 @@ mod demo;
 mod icons;
 mod notify;
 mod popups;
+mod secret;
 mod theme;
 mod tray;
+mod update;
 mod views;
+mod vt;
+mod web;
 
 use backend::{Backend, Conn, Tab};
 use eframe::egui::{
@@ -416,6 +420,7 @@ impl KraxApp {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.set_min_height(TOPBAR_H);
+            let brand_left = ui.cursor().left();
             ui.add_space(14.0);
             theme::logo(ui, 26.0).on_hover_text(format!(
                 "Kraxwire {} by KruxSYS",
@@ -431,6 +436,18 @@ impl KraxApp {
                 );
             }
             ui.add_space(if compact { 12.0 } else { 24.0 });
+            // No title bar (1.2.0): the brand area moves the window, a double click maximises
+            // or restores it.
+            let brand = egui::Rect::from_min_max(
+                Pos2::new(brand_left, ui.max_rect().top()),
+                Pos2::new(ui.cursor().left(), ui.max_rect().top() + TOPBAR_H),
+            );
+            let drag = ui.interact(
+                brand,
+                egui::Id::unique("kraxwire-window-drag"),
+                Sense::click_and_drag(),
+            );
+            window_drag(ui.ctx(), &drag);
             for (i, (tab, label)) in TABS.iter().enumerate() {
                 let r = Self::tab_button(
                     ui,
@@ -447,6 +464,7 @@ impl KraxApp {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                window_buttons(ui);
                 ui.add_space(8.0);
                 // settings gear
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(40.0, TOPBAR_H), Sense::click());
@@ -582,11 +600,7 @@ impl KraxApp {
             .ui(ui, |ui| {
                 ui.set_min_width(300.0);
                 ui.label(theme::label("Firewall mode"));
-                for m in [
-                    FirewallMode::ClickToBlock,
-                    FirewallMode::AskToConnect,
-                    FirewallMode::BlockAll,
-                ] {
+                for m in FirewallMode::ORDER {
                     let (title, desc) = views::firewall::mode_text(m);
                     let r = ui
                         .add_enabled(
@@ -1141,7 +1155,269 @@ impl eframe::App for KraxApp {
         // Confirmations work from every tab (top bar, tray) and sit above everything.
         let be = self.backend.clone();
         self.firewall.dialogs(&ctx, &be);
+        vt_window(&ctx, &be);
+        // "Analyse on VirusTotal" without a key sends the user to Settings with a hint.
+        if self.tab != Tab::Settings && be.model().settings_hint.is_some() {
+            self.go(Tab::Settings);
+        }
         self.had_focus = ctx.memory(|m| m.focused().is_some());
+        window_edges(&ctx);
+    }
+}
+
+// ------------------------------------------------------------------ VirusTotal (1.2.0)
+
+/// The result window of "Analyse on VirusTotal" for the app in `Model::vt_focus`.
+fn vt_window(ctx: &egui::Context, be: &backend::Backend) {
+    use vt::VtState;
+    let Some(app) = be.model().vt_focus.clone() else {
+        return;
+    };
+    let state = be.vt.get(&app);
+    let mut open = true;
+    egui::Window::new(RichText::new("VirusTotal").font(theme::semibold(15.0)))
+        .id(egui::Id::unique("kraxwire-vt-window"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(420.0)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                theme::app_chip(ui, &app, 28.0);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(theme::app_name(&app)).font(theme::semibold(15.0)));
+                    ui.label(
+                        RichText::new(&app)
+                            .font(theme::mono(11.0))
+                            .color(theme::TEXT_DIM),
+                    );
+                });
+            });
+            ui.add_space(6.0);
+            match state {
+                None | Some(VtState::Working(_)) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(match &state {
+                            Some(VtState::Working(w)) => *w,
+                            _ => "Starting\u{2026}",
+                        });
+                    });
+                }
+                Some(VtState::Report(r)) => {
+                    let tone = if r.malicious > 0 {
+                        theme::DANGER
+                    } else if r.suspicious > 0 {
+                        theme::WARN
+                    } else {
+                        theme::OK
+                    };
+                    ui.label(
+                        RichText::new(if r.malicious + r.suspicious == 0 {
+                            "No security vendor flagged this file".to_string()
+                        } else {
+                            format!(
+                                "{} security vendor(s) flagged this file",
+                                r.malicious + r.suspicious
+                            )
+                        })
+                        .font(theme::semibold(14.0))
+                        .color(tone),
+                    );
+                    egui::Grid::new("vt-stats").num_columns(2).show(ui, |ui| {
+                        for (l, v, c) in [
+                            ("Malicious", r.malicious, theme::DANGER),
+                            ("Suspicious", r.suspicious, theme::WARN),
+                            ("Harmless", r.harmless, theme::OK),
+                            ("Undetected", r.undetected, theme::TEXT_SOFT),
+                        ] {
+                            ui.label(theme::label(l));
+                            ui.label(
+                                RichText::new(v.to_string())
+                                    .font(theme::mono(13.0))
+                                    .color(c),
+                            );
+                            ui.end_row();
+                        }
+                        ui.label(theme::label("Last analysis"));
+                        ui.label(
+                            r.last_analysis
+                                .map(theme::date_time)
+                                .unwrap_or_else(|| "unknown".into()),
+                        );
+                        ui.end_row();
+                    });
+                    ui.hyperlink_to("Open the report on virustotal.com", vt::gui_link(&r.sha256));
+                }
+                Some(VtState::NotFound { sha256 }) => {
+                    ui.label("VirusTotal has never seen this file.");
+                    ui.label(
+                        RichText::new(
+                            "Uploading sends a copy of the program to VirusTotal, where it is \
+                             shared with security vendors.",
+                        )
+                        .small()
+                        .color(theme::TEXT_DIM),
+                    );
+                    if ui
+                        .add(crate::views::primary_button("Upload for analysis"))
+                        .clicked()
+                    {
+                        be.vt_upload(&app, sha256);
+                    }
+                }
+                Some(VtState::Queued { sha256 }) => {
+                    ui.label("Uploaded. VirusTotal queued the analysis; it takes a few minutes.");
+                    ui.hyperlink_to("Follow it on virustotal.com", vt::gui_link(&sha256));
+                }
+                Some(VtState::Error(e)) => {
+                    ui.label(RichText::new(e).color(theme::DANGER));
+                    if ui.button("Try again").clicked() {
+                        be.vt_analyse(&app);
+                    }
+                }
+            }
+        });
+    if !open {
+        be.model().vt_focus = None;
+    }
+}
+
+// ------------------------------------------------------------------ window chrome (1.2.0)
+
+/// Width of the zone along the window edges that resizes the undecorated window.
+const RESIZE_EDGE: f32 = 5.0;
+
+fn maximized(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.viewport().maximized.unwrap_or(false))
+}
+
+/// Dragging the brand area moves the window; a double click toggles maximised.
+fn window_drag(ctx: &egui::Context, r: &egui::Response) {
+    if r.double_clicked() {
+        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized(ctx)));
+    } else if r.drag_started_by(egui::PointerButton::Primary) {
+        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+}
+
+/// Minimise, maximise/restore and close at the top right (drawn right to left).
+fn window_buttons(ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let max = maximized(&ctx);
+    let button = |ui: &mut egui::Ui, tip: &str, danger: bool| {
+        let (rect, r) = ui.allocate_exact_size(Vec2::new(44.0, TOPBAR_H), Sense::click());
+        let r = r.on_hover_text(tip);
+        if r.hovered() {
+            ui.painter().rect_filled(
+                rect,
+                0,
+                if danger {
+                    theme::DANGER
+                } else {
+                    theme::SELECTED
+                },
+            );
+        }
+        let c = if r.hovered() {
+            theme::TEXT
+        } else {
+            theme::TEXT_DIM
+        };
+        (rect.center(), r, Stroke::new(1.2, c))
+    };
+    // close
+    let (c, r, st) = button(ui, "Close (Kraxwire keeps running in the tray)", true);
+    let d = 5.0;
+    ui.painter()
+        .line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], st);
+    ui.painter()
+        .line_segment([c + Vec2::new(-d, d), c + Vec2::new(d, -d)], st);
+    if r.clicked() {
+        // The usual close request: hides to the tray when there is one.
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+    // maximise / restore
+    let (c, r, st) = button(ui, if max { "Restore" } else { "Maximise" }, false);
+    if max {
+        let back = egui::Rect::from_center_size(c + Vec2::new(2.0, -2.0), Vec2::splat(8.0));
+        ui.painter()
+            .line_segment([back.left_top(), back.right_top()], st);
+        ui.painter()
+            .line_segment([back.right_top(), back.right_bottom()], st);
+        let front = egui::Rect::from_center_size(c + Vec2::new(-1.0, 1.0), Vec2::splat(8.0));
+        ui.painter()
+            .rect_stroke(front, 0, st, egui::StrokeKind::Middle);
+    } else {
+        let sq = egui::Rect::from_center_size(c, Vec2::splat(10.0));
+        ui.painter()
+            .rect_stroke(sq, 0, st, egui::StrokeKind::Middle);
+    }
+    if r.clicked() {
+        ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
+    }
+    // minimise
+    let (c, r, st) = button(ui, "Minimise", false);
+    ui.painter()
+        .line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(5.0, 0.0)], st);
+    if r.clicked() {
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+    }
+}
+
+/// Which edge or corner of `win` the pointer at `p` is on (within `m` points), if any.
+fn resize_dir(win: egui::Rect, p: Pos2, m: f32) -> Option<egui::ResizeDirection> {
+    use egui::ResizeDirection as D;
+    if !win.expand(0.5).contains(p) {
+        return None;
+    }
+    let (l, r) = (p.x - win.left() < m, win.right() - p.x < m);
+    let (t, b) = (p.y - win.top() < m, win.bottom() - p.y < m);
+    Some(match (l, r, t, b) {
+        (true, _, true, _) => D::NorthWest,
+        (_, true, true, _) => D::NorthEast,
+        (true, _, _, true) => D::SouthWest,
+        (_, true, _, true) => D::SouthEast,
+        (true, ..) => D::West,
+        (_, true, ..) => D::East,
+        (_, _, true, _) => D::North,
+        (.., true) => D::South,
+        _ => return None,
+    })
+}
+
+/// A thin border around the undecorated window, and resizing from its edges.
+fn window_edges(ctx: &egui::Context) {
+    let win = ctx.content_rect();
+    if maximized(ctx) {
+        return;
+    }
+    ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("kraxwire-window-border"),
+    ))
+    .rect_stroke(
+        win,
+        0,
+        Stroke::new(1.0, theme::LINE_2),
+        egui::StrokeKind::Inside,
+    );
+    let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let Some(dir) = resize_dir(win, p, RESIZE_EDGE) else {
+        return;
+    };
+    use egui::ResizeDirection as D;
+    ctx.set_cursor_icon(match dir {
+        D::North | D::South => egui::CursorIcon::ResizeVertical,
+        D::East | D::West => egui::CursorIcon::ResizeHorizontal,
+        D::NorthWest | D::SouthEast => egui::CursorIcon::ResizeNwSe,
+        D::NorthEast | D::SouthWest => egui::CursorIcon::ResizeNeSw,
+    });
+    if ctx.input(|i| i.pointer.primary_pressed()) {
+        ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
     }
 }
 
@@ -1162,7 +1438,10 @@ fn run(
         .with_title(if demo { "Kraxwire (demo)" } else { "Kraxwire" })
         .with_icon(icons::window_icon())
         .with_inner_size(place.size)
-        .with_min_inner_size(MIN_SIZE);
+        .with_min_inner_size(MIN_SIZE)
+        // Kraxwire draws its own title area, window buttons and resize edges (1.2.0).
+        .with_decorations(false)
+        .with_resizable(true);
     if let Some(p) = place.pos {
         viewport = viewport.with_position(p);
     }
@@ -1272,6 +1551,23 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_edges_resize_from_the_right_side_and_corner() {
+        use egui::ResizeDirection as D;
+        let win = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 600.0));
+        let at = |x, y| resize_dir(win, Pos2::new(x, y), RESIZE_EDGE);
+        assert_eq!(at(500.0, 300.0), None, "middle");
+        assert_eq!(at(1.0, 300.0), Some(D::West));
+        assert_eq!(at(998.0, 300.0), Some(D::East));
+        assert_eq!(at(500.0, 2.0), Some(D::North));
+        assert_eq!(at(500.0, 597.0), Some(D::South));
+        assert_eq!(at(2.0, 2.0), Some(D::NorthWest));
+        assert_eq!(at(999.0, 1.0), Some(D::NorthEast));
+        assert_eq!(at(1.0, 599.0), Some(D::SouthWest));
+        assert_eq!(at(999.0, 599.0), Some(D::SouthEast));
+        assert_eq!(at(1200.0, 300.0), None, "outside");
+    }
 
     #[test]
     fn shortcuts_map_to_tabs_in_top_bar_order() {

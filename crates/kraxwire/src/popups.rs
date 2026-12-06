@@ -237,6 +237,13 @@ impl Popups {
                 });
                 actions.push(PopupAction::OpenAlert(id));
                 dismiss = true;
+            } else if dismiss {
+                // Closing a toast (its ✕ or the window) counts as reading it (1.2.0); one that
+                // times out stays unread.
+                be.send(Request::MarkAlerts {
+                    sel: AlertSel::Ids(vec![id]),
+                    read: true,
+                });
             }
             if dismiss {
                 self.toasts.dismiss(id);

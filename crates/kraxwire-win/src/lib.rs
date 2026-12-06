@@ -2,7 +2,9 @@
 //! workspace still builds (and the core tests run) on Linux.
 #![cfg(windows)]
 
+pub mod dialog;
 pub mod display;
+pub mod dpapi;
 pub mod etw;
 pub mod http;
 pub mod icon;

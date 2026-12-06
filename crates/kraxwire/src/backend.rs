@@ -10,7 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{unbounded, Receiver, Sender};
+use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
 use kraxwire_core::aggregate::{DirFilter, GraphFilter, GraphScale, UsageGroup, UsageQuery};
 use kraxwire_core::ipc::{
     Alert, AlertQuery, AppInfo, AskRequest, Connection, ErrorCode, Event, FirewallState,
@@ -114,6 +114,9 @@ pub struct Model {
     pub side: Option<UsageResult>,
     pub usage: Option<UsageResult>,
     pub usage_for: Option<UsageQuery>,
+    /// Recent usage results by query, newest last (Apps / Hosts / Traffic Type of the shown
+    /// period are prefetched), so switching the breakdown draws at once.
+    pub usage_cache: VecDeque<(UsageQuery, UsageResult)>,
     pub apps: Vec<AppInfo>,
     pub fw_state: Option<FirewallState>,
     pub rules: Vec<Rule>,
@@ -134,9 +137,36 @@ pub struct Model {
     /// The last change was refused for lack of rights.
     pub forbidden: bool,
     pub can_change: bool,
+    /// A hint to show on the Settings page (and go there), e.g. "enter a VirusTotal key".
+    pub settings_hint: Option<String>,
+    /// The app whose VirusTotal result window is open.
+    pub vt_focus: Option<String>,
 }
 
+/// How many usage results [`Model::usage_cache`] keeps.
+const USAGE_CACHE: usize = 9;
+
 impl Model {
+    /// The usage result for `q`: the current one if it matches, else a cached one.
+    pub fn usage_matching(&self, q: &UsageQuery) -> Option<UsageResult> {
+        if self.usage_for.as_ref() == Some(q) {
+            return self.usage.clone();
+        }
+        self.usage_cache
+            .iter()
+            .rev()
+            .find(|(k, _)| k == q)
+            .map(|(_, u)| u.clone())
+    }
+
+    fn cache_usage(&mut self, q: UsageQuery, u: UsageResult) {
+        self.usage_cache.retain(|(k, _)| *k != q);
+        self.usage_cache.push_back((q, u));
+        while self.usage_cache.len() > USAGE_CACHE {
+            self.usage_cache.pop_front();
+        }
+    }
+
     /// Current rate per app from the last complete second: (app, in/s, out/s).
     pub fn current_rates(&self) -> Vec<(String, u64, u64)> {
         self.live
@@ -151,6 +181,13 @@ pub struct Backend {
     model: Arc<Mutex<Model>>,
     wants: Arc<Mutex<Wants>>,
     tx: Sender<Request>,
+    /// Wakes the worker at once when the UI wants something new (instead of at its next
+    /// 200 ms tick).
+    wake: Sender<()>,
+    repaint: Arc<dyn Fn() + Send + Sync>,
+    demo: bool,
+    /// VirusTotal lookups (1.2.0).
+    pub vt: crate::vt::VtJobs,
 }
 
 pub fn now_s() -> i64 {
@@ -225,10 +262,12 @@ impl Backend {
             ..Default::default()
         }));
         let (tx, rx) = unbounded::<Request>();
+        let (wake, wake_rx) = bounded::<()>(1);
+        let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(repaint);
         {
             let model = model.clone();
             let wants = wants.clone();
-            let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(repaint);
+            let repaint = repaint.clone();
             std::thread::Builder::new()
                 .name("gui-backend".into())
                 .spawn(move || {
@@ -237,11 +276,66 @@ impl Backend {
                     } else {
                         open_service(elevated)
                     };
-                    Worker::new(svc, model, wants, rx, repaint, demo).run();
+                    Worker::new(svc, model, wants, rx, repaint, demo)
+                        .with_wake(wake_rx)
+                        .run();
                 })
                 .expect("spawn backend thread");
         }
-        Backend { model, wants, tx }
+        Backend {
+            model,
+            wants,
+            tx,
+            wake,
+            repaint,
+            demo,
+            vt: Default::default(),
+        }
+    }
+
+    pub fn demo(&self) -> bool {
+        self.demo
+    }
+
+    /// The stored VirusTotal key, decrypted for this user (the demo works without one).
+    pub fn vt_key(&self) -> Option<String> {
+        let stored = self.model().settings.as_ref()?.vt_key_dpapi.clone();
+        stored
+            .as_deref()
+            .and_then(crate::secret::unprotect)
+            .or_else(|| self.demo.then(|| "demo".to_string()))
+    }
+
+    /// "Analyse on VirusTotal" for an app: opens the result window and starts the lookup, or
+    /// sends the user to Settings when there is no API key.
+    pub fn vt_analyse(&self, app: &str) {
+        let Some(key) = self.vt_key() else {
+            self.model().settings_hint = Some(
+                "Enter your VirusTotal API key under 10 VirusTotal to analyse apps \
+                 (free at virustotal.com: Profile, API key)."
+                    .into(),
+            );
+            return;
+        };
+        let sha = {
+            let mut m = self.model();
+            m.vt_focus = Some(app.to_string());
+            m.apps
+                .iter()
+                .find(|a| a.path == app)
+                .and_then(|a| a.sha256.clone())
+        };
+        let r = self.repaint.clone();
+        self.vt.analyse(app, sha, key, self.demo, move || r());
+    }
+
+    /// Upload an app VirusTotal does not know.
+    pub fn vt_upload(&self, app: &str, sha256: String) {
+        let Some(key) = self.vt_key() else {
+            return;
+        };
+        let r = self.repaint.clone();
+        self.vt.upload(app, sha256, key, self.demo, move || r());
     }
 
     pub fn model(&self) -> MutexGuard<'_, Model> {
@@ -253,13 +347,21 @@ impl Backend {
     }
 
     pub fn set_wants(&self, f: impl FnOnce(&mut Wants)) {
-        let mut w = self.wants.lock().unwrap_or_else(|e| e.into_inner());
-        f(&mut w);
+        let changed = {
+            let mut w = self.wants.lock().unwrap_or_else(|e| e.into_inner());
+            let before = w.clone();
+            f(&mut w);
+            *w != before
+        };
+        if changed {
+            let _ = self.wake.try_send(());
+        }
     }
 
     /// Queue a change; the result shows up in the model (or as `error`).
     pub fn send(&self, req: Request) {
         let _ = self.tx.send(req);
+        let _ = self.wake.try_send(());
     }
 }
 
@@ -277,6 +379,8 @@ struct Worker {
     model: Arc<Mutex<Model>>,
     wants: Arc<Mutex<Wants>>,
     rx: Receiver<Request>,
+    /// See [`Backend::wake`]; `None` in tests that drive the worker by hand.
+    wake: Option<Receiver<()>>,
     repaint: Arc<dyn Fn() + Send + Sync>,
     demo: bool,
     last: HashMap<&'static str, Instant>,
@@ -301,6 +405,7 @@ impl Worker {
             model,
             wants,
             rx,
+            wake: None,
             repaint,
             demo,
             last: HashMap::new(),
@@ -309,6 +414,11 @@ impl Worker {
             dirty_apps: true,
             dirty_ask: true,
         }
+    }
+
+    fn with_wake(mut self, wake: Receiver<()>) -> Worker {
+        self.wake = Some(wake);
+        self
     }
 
     fn model(&self) -> MutexGuard<'_, Model> {
@@ -432,71 +542,35 @@ impl Worker {
             if changed {
                 (self.repaint)();
             }
-            std::thread::sleep(Duration::from_millis(200));
+            // Tab switches, filter changes and requests wake the worker at once.
+            match &self.wake {
+                Some(w) => {
+                    let _ = w.recv_timeout(Duration::from_millis(200));
+                }
+                None => std::thread::sleep(Duration::from_millis(200)),
+            }
         }
     }
 
     /// Refresh what the current view needs; returns whether anything was fetched.
+    ///
+    /// 1.2.0: what the shown view needs is fetched first (and painted at once); the status,
+    /// unread-count and Ask polls follow. Before, a tab or breakdown switch waited for the
+    /// next 200 ms tick, then behind those polls, and an Alerts filter change took a second
+    /// pass, so the new view appeared up to about a second late.
     fn refresh(&mut self, w: &Wants) -> bool {
+        let fetched = self.refresh_view(w);
+        if fetched {
+            (self.repaint)();
+        }
+        let polled = self.refresh_background(w);
+        let prefetched = self.prefetch(w);
+        fetched || polled || prefetched
+    }
+
+    fn refresh_view(&mut self, w: &Wants) -> bool {
         let mut fetched = false;
         let now = now_s();
-        if self.due("status", Duration::from_secs(2)) {
-            if let Some(Response::Status(s)) = self.ask(Request::GetStatus) {
-                self.model().status = Some(s);
-                fetched = true;
-            }
-            if let Some(Response::Settings(s)) = self.ask(Request::GetSettings) {
-                self.model().settings = Some(s);
-            }
-        }
-        // Unread count for the tab badge, always.
-        if self.dirty_alerts || self.due("alerts", Duration::from_secs(5)) {
-            self.dirty_alerts = false;
-            let q = if w.tab == Tab::Alerts {
-                w.alerts.clone()
-            } else {
-                AlertQuery {
-                    limit: 1,
-                    ..Default::default()
-                }
-            };
-            if let Some(Response::Alerts { alerts, unread }) =
-                self.ask(Request::GetAlerts { query: q.clone() })
-            {
-                let mut m = self.model();
-                m.unread = unread;
-                if w.tab == Tab::Alerts {
-                    m.alerts = alerts;
-                    m.alerts_for = Some(q);
-                }
-                fetched = true;
-            }
-        } else if w.tab == Tab::Alerts && self.model().alerts_for.as_ref() != Some(&w.alerts) {
-            self.dirty_alerts = true;
-        }
-        // The Ask popup works on every tab (and with the window hidden).
-        if self.dirty_ask || self.due("ask", Duration::from_secs(2)) {
-            self.dirty_ask = false;
-            if let Some(Response::AskQueue { pending }) = self.ask(Request::GetAskQueue) {
-                let missing: Vec<String> = {
-                    let m = self.model();
-                    pending
-                        .iter()
-                        .map(|r| r.app.clone())
-                        .filter(|a| !m.ask_meta.contains_key(a))
-                        .collect()
-                };
-                for app in missing {
-                    let meta = self.svc.app_meta(&app);
-                    self.model().ask_meta.insert(app, meta);
-                }
-                let mut m = self.model();
-                if m.ask != pending {
-                    m.ask = pending;
-                    fetched = true;
-                }
-            }
-        }
         match w.tab {
             Tab::Settings => {
                 if self.dirty_rules || self.due("rules", Duration::from_secs(3)) {
@@ -553,6 +627,7 @@ impl Worker {
                         query: w.usage.clone(),
                     }) {
                         let mut m = self.model();
+                        m.cache_usage(w.usage.clone(), u.clone());
                         m.usage = Some(u);
                         m.usage_for = Some(w.usage.clone());
                         fetched = true;
@@ -601,8 +676,101 @@ impl Worker {
             }
             Tab::Alerts => {}
         }
+        // The unread count for the tab badge, always; the list itself on the Alerts tab. A
+        // changed filter is fetched in this same pass.
+        let alerts_stale =
+            w.tab == Tab::Alerts && self.model().alerts_for.as_ref() != Some(&w.alerts);
+        if self.dirty_alerts || alerts_stale || self.due("alerts", Duration::from_secs(5)) {
+            self.dirty_alerts = false;
+            let q = if w.tab == Tab::Alerts {
+                w.alerts.clone()
+            } else {
+                AlertQuery {
+                    limit: 1,
+                    ..Default::default()
+                }
+            };
+            if let Some(Response::Alerts { alerts, unread }) =
+                self.ask(Request::GetAlerts { query: q.clone() })
+            {
+                let mut m = self.model();
+                m.unread = unread;
+                if w.tab == Tab::Alerts {
+                    m.alerts = alerts;
+                    m.alerts_for = Some(q);
+                }
+                fetched = true;
+            }
+        }
         fetched
     }
+
+    /// Status and the Ask queue (the Ask popup works on every tab and with the window hidden).
+    fn refresh_background(&mut self, _w: &Wants) -> bool {
+        let mut fetched = false;
+        if self.due("status", Duration::from_secs(2)) {
+            if let Some(Response::Status(s)) = self.ask(Request::GetStatus) {
+                self.model().status = Some(s);
+                fetched = true;
+            }
+            if let Some(Response::Settings(s)) = self.ask(Request::GetSettings) {
+                self.model().settings = Some(s);
+            }
+        }
+        if self.dirty_ask || self.due("ask", Duration::from_secs(2)) {
+            self.dirty_ask = false;
+            if let Some(Response::AskQueue { pending }) = self.ask(Request::GetAskQueue) {
+                let missing: Vec<String> = {
+                    let m = self.model();
+                    pending
+                        .iter()
+                        .map(|r| r.app.clone())
+                        .filter(|a| !m.ask_meta.contains_key(a))
+                        .collect()
+                };
+                for app in missing {
+                    let meta = self.svc.app_meta(&app);
+                    self.model().ask_meta.insert(app, meta);
+                }
+                let mut m = self.model();
+                if m.ask != pending {
+                    m.ask = pending;
+                    fetched = true;
+                }
+            }
+        }
+        fetched
+    }
+
+    /// On the Usage page, fetch the other breakdowns of the shown period (one per pass), so
+    /// switching Apps / Hosts / Traffic Type draws from the cache at once.
+    fn prefetch(&mut self, w: &Wants) -> bool {
+        if w.tab != Tab::Usage || self.model().usage_for.as_ref() != Some(&w.usage) {
+            return false;
+        }
+        for group in usage_groups_to_prefetch(&w.usage) {
+            let q = UsageQuery {
+                group,
+                ..w.usage.clone()
+            };
+            if self.model().usage_matching(&q).is_some() {
+                continue;
+            }
+            if let Some(Response::Usage(u)) = self.ask(Request::GetUsage { query: q.clone() }) {
+                self.model().cache_usage(q, u);
+            }
+            return true;
+        }
+        false
+    }
+}
+
+/// The breakdowns of the Usage page other than the shown one.
+fn usage_groups_to_prefetch(q: &UsageQuery) -> Vec<UsageGroup> {
+    [UsageGroup::App, UsageGroup::Host, UsageGroup::TrafficType]
+        .into_iter()
+        .filter(|g| *g != q.group)
+        .collect()
 }
 
 #[cfg(windows)]
@@ -831,5 +999,81 @@ mod tests {
         let (x0, x1) = period_range(Period::Custom(30), 0, now);
         assert!(x0 < now && now < x1);
         assert!((29 * 86_400..=31 * 86_400).contains(&(x1 - x0)));
+    }
+
+    fn demo_worker() -> (Worker, Arc<std::sync::atomic::AtomicUsize>) {
+        let (_tx, rx) = unbounded::<Request>();
+        let painted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let p = painted.clone();
+        let backend_wants = Backend::start(true, || {}).wants();
+        let w = Worker::new(
+            Box::new(crate::demo::DemoService::new()),
+            Arc::new(Mutex::new(Model::default())),
+            Arc::new(Mutex::new(backend_wants)),
+            rx,
+            Arc::new(move || {
+                p.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }),
+            true,
+        );
+        (w, painted)
+    }
+
+    /// Req 2 (1.2.0): a breakdown switch is fetched and painted in the very next pass, even
+    /// right after the periodic polls ran; then the other breakdowns are prefetched so the
+    /// next switch draws from the cache without any fetch.
+    #[test]
+    fn a_usage_switch_is_fetched_and_painted_in_one_pass_then_prefetched() {
+        let (mut worker, painted) = demo_worker();
+        let mut w = worker.wants.lock().unwrap().clone();
+        w.tab = Tab::Usage;
+        worker.refresh(&w); // first visit: polls and the App breakdown
+        assert_eq!(worker.model().usage_for.as_ref(), Some(&w.usage));
+        let before = painted.load(std::sync::atomic::Ordering::SeqCst);
+        w.usage.group = UsageGroup::Host;
+        assert!(worker.refresh(&w));
+        assert_eq!(worker.model().usage_for.as_ref(), Some(&w.usage));
+        assert!(painted.load(std::sync::atomic::Ordering::SeqCst) > before);
+        // Prefetch fills the cache for the remaining groups.
+        for _ in 0..3 {
+            worker.refresh(&w);
+        }
+        for g in [UsageGroup::App, UsageGroup::Host, UsageGroup::TrafficType] {
+            let q = UsageQuery {
+                group: g,
+                ..w.usage.clone()
+            };
+            assert!(worker.model().usage_matching(&q).is_some(), "{g:?} cached");
+        }
+    }
+
+    #[test]
+    fn an_alerts_filter_change_is_fetched_in_the_same_pass() {
+        let (mut worker, _) = demo_worker();
+        let mut w = worker.wants.lock().unwrap().clone();
+        w.tab = Tab::Alerts;
+        worker.refresh(&w);
+        w.alerts.unread_only = true;
+        worker.refresh(&w);
+        assert_eq!(worker.model().alerts_for.as_ref(), Some(&w.alerts));
+    }
+
+    #[test]
+    fn changing_what_the_ui_wants_wakes_the_worker() {
+        let (tx, _rx) = unbounded::<Request>();
+        let (wake, wake_rx) = bounded::<()>(1);
+        let be = Backend {
+            model: Default::default(),
+            wants: Arc::new(Mutex::new(Backend::start(true, || {}).wants())),
+            tx,
+            wake,
+            repaint: Arc::new(|| {}),
+            demo: true,
+            vt: Default::default(),
+        };
+        be.set_wants(|w| w.tab = Tab::Graph);
+        assert!(wake_rx.try_recv().is_err(), "no change, no wake-up");
+        be.set_wants(|w| w.tab = Tab::Alerts);
+        assert!(wake_rx.try_recv().is_ok());
     }
 }

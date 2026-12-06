@@ -11,6 +11,7 @@ fn main() {
     build_line();
     println!("cargo:rerun-if-changed=assets/kraxwire.rc");
     println!("cargo:rerun-if-changed=assets/kraxwire.ico");
+    println!("cargo:rerun-if-changed=assets/kraxwire.manifest");
     println!("cargo:rerun-if-env-changed=WINDRES");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
         || env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("gnu")
