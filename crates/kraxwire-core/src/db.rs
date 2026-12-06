@@ -72,6 +72,19 @@ UPDATE hosts SET
 WHERE hostname IS NULL AND ip NOT LIKE '%:%' AND EXISTS (
     SELECT 1 FROM hosts m WHERE m.ip = '::ffff:' || hosts.ip AND m.hostname IS NOT NULL);
 "#,
+    // 0.1.1: apps whose row was created by a rule kept first_seen = 0 even after their traffic
+    // was stored; set it from the earliest stored traffic.
+    r#"
+UPDATE apps SET first_seen = (
+    SELECT MIN(ts) FROM (
+        SELECT ts FROM traffic_minute WHERE app_id = apps.id
+        UNION ALL SELECT ts FROM traffic_hour WHERE app_id = apps.id
+        UNION ALL SELECT ts FROM traffic_day WHERE app_id = apps.id))
+WHERE first_seen = 0 AND (
+    EXISTS (SELECT 1 FROM traffic_minute WHERE app_id = apps.id)
+    OR EXISTS (SELECT 1 FROM traffic_hour WHERE app_id = apps.id)
+    OR EXISTS (SELECT 1 FROM traffic_day WHERE app_id = apps.id));
+"#,
 ];
 
 fn tier_table(t: Tier) -> &'static str {
@@ -195,6 +208,7 @@ impl Db {
                name = COALESCE(excluded.name, name), publisher = excluded.publisher,
                version = COALESCE(excluded.version, version), sha256 = COALESCE(excluded.sha256, sha256),
                size = COALESCE(excluded.size, size), mtime = COALESCE(excluded.mtime, mtime),
+               first_seen = CASE WHEN first_seen = 0 THEN excluded.first_seen ELSE first_seen END,
                last_seen = MAX(last_seen, excluded.last_seen)",
             params![
                 info.path,
@@ -257,7 +271,8 @@ impl Db {
     }
 
     /// Paths of every app that has used the network (for auto_known permits): stored traffic
-    /// to at least one non-loopback host. An app whose real connections were all blocked (an
+    /// to at least one non-loopback host. (Not `first_seen`: an app that got a rule before its
+    /// first traffic was stored had `first_seen = 0` and was wrongly left out.) An app whose real connections were all blocked (an
     /// unanswered Ask to connect prompt) has only loopback rows, e.g. curl's internal
     /// socketpair, and must not be allowed silently the next time Ask to connect is turned on.
     pub fn known_app_paths(&self) -> DbResult<Vec<String>> {
@@ -266,8 +281,7 @@ impl Db {
              JOIN (SELECT app_id, host_id FROM traffic_minute
                    UNION SELECT app_id, host_id FROM traffic_hour
                    UNION SELECT app_id, host_id FROM traffic_day) t ON t.app_id = a.id
-             JOIN hosts h ON h.id = t.host_id
-             WHERE a.first_seen > 0",
+             JOIN hosts h ON h.id = t.host_id",
         )?;
         let pairs = st
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
@@ -337,9 +351,11 @@ impl Db {
                  ON CONFLICT(ts, app_id, host_id, proto, rport) DO UPDATE SET
                    bytes_in = bytes_in + excluded.bytes_in, bytes_out = bytes_out + excluded.bytes_out",
             )?;
+            let mut apps = std::collections::BTreeSet::new();
             for r in rows {
                 let a = Self::app_id_tx(&tx, &mut self.app_ids, &r.key.app, now)?;
                 let h = Self::host_id_tx(&tx, &mut self.host_ids, &r.key.host, now)?;
+                apps.insert(a);
                 st.execute(params![
                     r.ts,
                     a,
@@ -349,6 +365,16 @@ impl Db {
                     r.bytes_in as i64,
                     r.bytes_out as i64
                 ])?;
+            }
+            // An app row created by a rule (first_seen = 0, "known only through a rule") becomes
+            // seen with its first stored traffic. The id cache skips the INSERT above, so this
+            // is a separate, per-app update (found on the VM: a curl blocked within its first
+            // minute was never "known" and Ask to connect blocked it).
+            let mut seen = tx.prepare_cached(
+                "UPDATE apps SET first_seen = ?2 WHERE id = ?1 AND first_seen = 0",
+            )?;
+            for a in apps {
+                seen.execute(params![a, now])?;
             }
         }
         tx.commit()?;
@@ -1193,6 +1219,85 @@ mod tests {
             .unwrap();
         assert_eq!(r.entries[0].key, "209.51.188.116");
         assert_eq!(r.entries[0].label.as_deref(), Some("www.gnu.org"));
+    }
+
+    /// Found on the Windows VM (final verification): curl got a Click-to-block rule before its
+    /// first minute of traffic was flushed, so its app row was created by the rule with
+    /// `first_seen = 0` and stayed so. Entering Ask to connect then blocked it although it had
+    /// used the network. With the rule removed again, it must count as known and as seen.
+    #[test]
+    fn app_with_a_rule_before_its_first_traffic_is_known() {
+        use crate::rules::{Origin, Rule, RuleAction};
+        let mut db = Db::open_in_memory().unwrap();
+        let curl = r"c:\windows\system32\curl.exe";
+        db.save_rule(&Rule {
+            app: curl.into(),
+            inbound: RuleAction::Default,
+            outbound: RuleAction::Block,
+            origin: Origin::User,
+            created: T0,
+            expires: None,
+            temporary: false,
+        })
+        .unwrap();
+        assert!(
+            db.known_app_paths().unwrap().is_empty(),
+            "only a rule, no traffic"
+        );
+        let rows = vec![Row {
+            ts: T0,
+            key: key(curl, "104.20.23.154", Proto::Tcp, 443),
+            bytes_in: 11_621,
+            bytes_out: 1_318,
+        }];
+        db.add_traffic(&rows, T0 + 30).unwrap();
+        assert!(db.delete_rule(curl).unwrap());
+        assert_eq!(db.known_app_paths().unwrap(), vec![curl.to_string()]);
+        assert_eq!(db.get_app(curl).unwrap().unwrap().first_seen, T0 + 30);
+        // the metadata worker's upsert must not put it back to 0, nor move a real first_seen
+        let mut info = db.get_app(curl).unwrap().unwrap();
+        info.first_seen = T0 + 99;
+        db.upsert_app(&info).unwrap();
+        assert_eq!(db.get_app(curl).unwrap().unwrap().first_seen, T0 + 30);
+    }
+
+    /// Migration 4: rule-created app rows with stored traffic get first_seen from that traffic.
+    #[test]
+    fn migration_4_sets_first_seen_from_stored_traffic() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v3.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for m in &MIGRATIONS[..3] {
+                conn.execute_batch(m).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 3).unwrap();
+            conn.execute_batch(
+                "INSERT INTO apps (id, path, name, first_seen) VALUES
+                   (1, 'c:\\windows\\system32\\curl.exe', 'curl.exe', 0),
+                   (2, 'c:\\tools\\ruleonly.exe', 'ruleonly.exe', 0);
+                 INSERT INTO hosts (id, ip) VALUES (1, '104.20.23.154');
+                 INSERT INTO traffic_minute VALUES (1796529360, 1, 1, 6, 443, 11621, 1318);
+                 INSERT INTO traffic_hour VALUES (1796526000, 1, 1, 6, 443, 5, 5);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), MIGRATIONS.len() as i64);
+        let curl = db
+            .get_app(r"c:\windows\system32\curl.exe")
+            .unwrap()
+            .unwrap();
+        assert_eq!(curl.first_seen, 1796526000, "earliest across the tiers");
+        let rule_only = db.get_app(r"c:\tools\ruleonly.exe").unwrap().unwrap();
+        assert_eq!(
+            rule_only.first_seen, 0,
+            "no traffic: still only known through a rule"
+        );
+        assert_eq!(
+            db.known_app_paths().unwrap(),
+            vec![r"c:\windows\system32\curl.exe".to_string()]
+        );
     }
 
     /// Migration 3: names stored under `::ffff:` keys by 0.1.0 move to the IPv4 host rows.
