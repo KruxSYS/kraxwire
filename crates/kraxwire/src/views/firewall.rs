@@ -439,12 +439,20 @@ impl FirewallView {
                                         let essential = k == "system"
                                             || state.essentials.iter().any(|e| e == k)
                                             || unblockable(k).is_some();
-                                        ui.label(status_text(
-                                            rule,
-                                            state.enabled,
-                                            state.mode,
-                                            essential,
-                                        ));
+                                        // Fixed width, so the IN/OUT switches stay where they
+                                        // are when a status gets longer ("Allowed" →
+                                        // "Outgoing blocked"); found on the VM, where the switch
+                                        // column jumped right after a click.
+                                        let status =
+                                            status_text(rule, state.enabled, state.mode, essential);
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(STATUS_W, 20.0),
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                ui.set_min_width(STATUS_W);
+                                                ui.add(egui::Label::new(status).truncate());
+                                            },
+                                        );
                                         ui.horizontal(|ui| {
                                             let why = unblockable(k);
                                             for (label, inbound) in [("IN", true), ("OUT", false)] {
@@ -736,6 +744,10 @@ fn detail_pane(
             });
     });
 }
+
+/// Width of the Status column (fits "Allowed (firewall off)"; longer texts are ellipsized
+/// with the full text on hover).
+const STATUS_W: f32 = 150.0;
 
 fn status_text(
     rule: Option<&Rule>,
