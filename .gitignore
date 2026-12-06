@@ -20,3 +20,5 @@ __pycache__/
 .env
 # Tool caches
 .serena/
+# Release tooling
+scripts/.kraxwire-notes.md
