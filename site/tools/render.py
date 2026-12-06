@@ -70,7 +70,9 @@ def render(pages, out, version):
         version = content_hash(out)
     stamp_assets(out, version)
     build = os.environ.get("BUILD_DATE") or time.strftime("%Y-%m-%d", time.gmtime())
-    rev = os.environ.get("GIT_REV", "local")
+    # An empty build arg is a set-but-empty value, not a missing one: ARGs without a default pass ""
+    # (a build with no args), so `or` — not `.get(k, default)` — is what falls back.
+    rev = os.environ.get("GIT_REV") or "local"
     # version.json: the version, build line and revision the image was stamped with.
     write_json(os.path.join(out, "version.json"), {
         "name": "kraxwire",

@@ -6,7 +6,7 @@
 #   docker build -t kraxwire-site:local site
 #   BUILD_DATE=2026-12-06 GIT_REV=abc1234 docker build -t kraxwire-site:local site
 # (BUILD_DATE/GIT_REV are read by tools/render.py for the footer BUILD/REV lines; they default to
-# today and "local".)
+# today and "local" — render.py falls back on an empty value, not only a missing one.)
 
 # Stage 1: render the pages into the layout, stamp asset links with a content hash, precompress for gzip_static.
 # ARGs feed render.py: BUILD_DATE/GIT_REV are the footer BUILD/REV lines, KRAXWIRE_VERSION is written
