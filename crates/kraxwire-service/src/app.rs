@@ -126,6 +126,8 @@ struct Inner {
     fw: Option<Wfp>,
     fw_status: String,
     last_expire_ts: i64,
+    /// Detects the wall clock going back (see [`on_clock_back`]).
+    clock_watch: kraxwire_core::clock::ClockWatch,
 }
 
 /// State shared by all sessions and worker threads.
@@ -232,6 +234,7 @@ impl App {
                 fw: None,
                 fw_status: "starting".into(),
                 last_expire_ts: 0,
+                clock_watch: Default::default(),
             }),
             subs: Mutex::new(Vec::new()),
             next_sub: AtomicU64::new(1),
@@ -599,6 +602,40 @@ fn reconcile_filters(inner: &mut Inner) {
     }
 }
 
+/// The wall clock went back by `back` seconds (e.g. NTP fixing an RTC that ran ahead).
+/// Every "last done at" throttle would otherwise stall, the live ring would drop every new
+/// sample, and deadlines computed from the old clock would last `back` seconds longer, so all
+/// of them move back by the jump. Stored traffic keeps its old timestamps.
+fn on_clock_back(inner: &mut Inner, back: i64) {
+    log::warn!("the system clock went back by {back} s; shifting timers and deadlines");
+    for t in [
+        &mut inner.last_plan_ts,
+        &mut inner.last_adapter_ts,
+        &mut inner.last_connections_ts,
+        &mut inner.last_rollup_ts,
+        &mut inner.last_prune_ts,
+        &mut inner.last_expire_ts,
+    ] {
+        *t -= back;
+    }
+    inner.last_sample_ts = i64::MIN;
+    inner.meta_seen.values_mut().for_each(|t| *t -= back);
+    inner.capture.clock_went_back();
+    for r in inner.rules.shift_deadlines(back) {
+        if let Err(e) = inner.db.save_rule(&r) {
+            log::warn!("storing rule {} failed: {e}", r.app);
+        }
+    }
+    inner.ask.shift_deadlines(back);
+    inner.alerts.shift_deadlines(back);
+    if inner.settings.shift_deadlines(back) {
+        let s = inner.settings.clone();
+        if let Err(e) = inner.db.save_settings(&s) {
+            log::warn!("storing settings failed: {e}");
+        }
+    }
+}
+
 /// Drop expired rules and Ask cooldowns; returns whether filters changed.
 fn expire_rules(inner: &mut Inner) -> bool {
     let gone: Vec<Rule> = inner.rules.expire();
@@ -799,6 +836,9 @@ fn tick_loop(shared: Arc<Shared>) {
         let mut events: Vec<Event> = Vec::new();
         {
             let mut inner = shared.inner();
+            if let Some(back) = inner.clock_watch.check(now) {
+                on_clock_back(&mut inner, back);
+            }
 
             // Live sample for the last complete second.
             let ts = now - 1;
@@ -831,7 +871,11 @@ fn tick_loop(shared: Arc<Shared>) {
                     }
                 }
                 let mut due = Vec::new();
-                for (app, (_, _, host)) in best {
+                for (app, (wan, _, host)) in best {
+                    // Loopback only (e.g. curl's internal socketpair while its real
+                    // connection is blocked in Ask mode): A1 names no host rather than
+                    // "localhost".
+                    let host = if wan { host } else { "" };
                     // First sight in this run, then a periodic re-check for A2.
                     if inner
                         .meta_seen

@@ -173,6 +173,11 @@ impl AskQueue {
         gone
     }
 
+    /// The wall clock went back by `secs`: "Ask later" cooldowns keep their remaining time.
+    pub fn shift_deadlines(&mut self, secs: i64) {
+        self.cooldown.values_mut().for_each(|until| *until -= secs);
+    }
+
     /// Drop expired cooldown entries.
     pub fn tick(&mut self) {
         let now = self.clock.now();
@@ -258,6 +263,28 @@ mod tests {
             q.on_drop(APP, Direction::Out, "1.1.1.1:443", None)
                 .is_some(),
             "prompt again after 10 min"
+        );
+    }
+
+    #[test]
+    fn ask_later_cooldown_survives_the_clock_going_back() {
+        let (mut q, c) = queue();
+        let r = q.on_drop(APP, Direction::Out, "1.1.1.1:443", None).unwrap();
+        q.answer(r.id, AskDecision::AskLater, false).unwrap();
+        c.advance(100);
+        c.advance(-28_800);
+        q.shift_deadlines(28_800);
+        c.advance(ASK_LATER_COOLDOWN - 101);
+        q.tick();
+        assert!(q
+            .on_drop(APP, Direction::Out, "1.1.1.1:443", None)
+            .is_none());
+        c.advance(1);
+        q.tick();
+        assert!(
+            q.on_drop(APP, Direction::Out, "1.1.1.1:443", None)
+                .is_some(),
+            "prompt again after 10 min, not 8 h later"
         );
     }
 

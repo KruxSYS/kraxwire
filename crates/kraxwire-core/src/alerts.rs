@@ -363,6 +363,14 @@ impl AlertEngine {
             .collect()
     }
 
+    /// The wall clock went back by `secs`: a pending connectivity change keeps its debounce
+    /// progress.
+    pub fn shift_deadlines(&mut self, secs: i64) {
+        if let Some((_, since)) = &mut self.conn.candidate {
+            *since -= secs;
+        }
+    }
+
     /// A4: feed connectivity observations (on change and periodically). An alert is raised
     /// once a new state has been stable for the debounce time. The first observation only
     /// sets the baseline.
@@ -828,6 +836,23 @@ mod tests {
         e.observe_connectivity(false);
         c.advance(10);
         assert!(e.observe_connectivity(false).is_none());
+    }
+
+    #[test]
+    fn a4_debounce_completes_after_the_clock_went_back() {
+        let c = FakeClock::at(100_000);
+        let mut e = AlertEngine::new(c.clone(), AlertSettings::default(), 5);
+        assert!(e.observe_connectivity(true).is_none(), "baseline");
+        assert!(e.observe_connectivity(false).is_none(), "candidate");
+        c.advance(2);
+        c.advance(-28_800);
+        e.shift_deadlines(28_800);
+        assert!(e.observe_connectivity(false).is_none());
+        c.advance(3);
+        assert_eq!(
+            e.observe_connectivity(false).map(|a| a.body).as_deref(),
+            Some("Internet connection was lost.")
+        );
     }
 
     #[test]

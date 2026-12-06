@@ -95,8 +95,10 @@ impl GraphView {
                 } else {
                     "\u{2016} Pause"
                 };
+                // Fixed width: "Resume" is wider than "Pause", and the scale buttons to the
+                // left must not jump when the label changes.
                 if ui
-                    .selectable_label(paused, label)
+                    .add(egui::Button::selectable(paused, label).min_size(Vec2::new(84.0, 0.0)))
                     .on_hover_text(if paused {
                         "Unpause the graph"
                     } else {

@@ -347,11 +347,27 @@ impl Wfp {
 
         let mut conditions: Vec<FWPM_FILTER_CONDITION0> = Vec::new();
         let mut appid: *mut FWP_BYTE_BLOB = std::ptr::null_mut();
+        // For a file that does not exist right now (deleted, mid-update, drive not mounted)
+        // FwpmGetAppIdFromFileName0 fails; the app id is then built from the drive's device
+        // path, so a Block rule stays enforced when the file comes back.
+        let mut own_units: Vec<u16>;
+        let mut own_blob = FWP_BYTE_BLOB::default();
+        let mut appid_from_wfp = false;
         if let Some(app) = &spec.app {
             let path = wide(app);
             let rc = unsafe { FwpmGetAppIdFromFileName0(PCWSTR(path.as_ptr()), &mut appid) };
-            if rc != SUCCESS {
-                return Err(err(&format!("FwpmGetAppIdFromFileName0({app})"), rc));
+            if rc == SUCCESS {
+                appid_from_wfp = true;
+            } else {
+                let drives = crate::procinfo::dos_drives();
+                let Some(nt) = kraxwire_core::model::dos_to_nt(app, &drives) else {
+                    return Err(err(&format!("FwpmGetAppIdFromFileName0({app})"), rc));
+                };
+                log::info!("{app} is not there now ({rc}); filter uses the app id {nt}");
+                own_units = nt.encode_utf16().chain(std::iter::once(0)).collect();
+                own_blob.size = (own_units.len() * 2) as u32;
+                own_blob.data = own_units.as_mut_ptr() as *mut u8;
+                appid = &mut own_blob;
             }
             conditions.push(FWPM_FILTER_CONDITION0 {
                 fieldKey: FWPM_CONDITION_ALE_APP_ID,
@@ -406,8 +422,8 @@ impl Wfp {
 
         let mut id = 0u64;
         let rc = unsafe { FwpmFilterAdd0(self.engine, &filter, None, Some(&mut id)) };
-        // The app id blob belongs to the call.
-        if !appid.is_null() {
+        // A blob from FwpmGetAppIdFromFileName0 is ours to free (own_blob is on the stack).
+        if appid_from_wfp && !appid.is_null() {
             let mut p = appid as *mut core::ffi::c_void;
             unsafe { FwpmFreeMemory0(&mut p) };
         }
@@ -559,5 +575,41 @@ fn ensure_sublayer(engine: HANDLE, provider: GUID) -> Result<(), String> {
         Ok(())
     } else {
         Err(err("FwpmSubLayerAdd0", rc))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fallback app id for missing files must be byte-identical to WFP's own for the
+    /// same path. Run on real Windows (the VM), not Wine.
+    #[test]
+    fn device_path_app_id_equals_wfps() {
+        let app = r"c:\windows\system32\curl.exe";
+        let path = wide(app);
+        let mut blob: *mut FWP_BYTE_BLOB = std::ptr::null_mut();
+        let rc = unsafe { FwpmGetAppIdFromFileName0(PCWSTR(path.as_ptr()), &mut blob) };
+        assert_eq!(rc, SUCCESS);
+        let theirs =
+            unsafe { std::slice::from_raw_parts((*blob).data, (*blob).size as usize).to_vec() };
+        let mut p = blob as *mut core::ffi::c_void;
+        unsafe { FwpmFreeMemory0(&mut p) };
+        let nt = kraxwire_core::model::dos_to_nt(app, &crate::procinfo::dos_drives()).unwrap();
+        let ours: Vec<u8> = nt
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        assert_eq!(
+            String::from_utf16_lossy(
+                &theirs
+                    .chunks(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect::<Vec<_>>()
+            ),
+            nt + "\0"
+        );
+        assert_eq!(theirs, ours);
     }
 }

@@ -436,6 +436,18 @@ impl RulesEngine {
         std::mem::take(&mut self.rules).into_values().collect()
     }
 
+    /// The wall clock went back by `secs`: move rule expiry times back by as much, so each
+    /// keeps its remaining lifetime. Returns the changed rules (to store).
+    pub fn shift_deadlines(&mut self, secs: i64) -> Vec<Rule> {
+        self.rules
+            .values_mut()
+            .filter_map(|r| {
+                r.expires = Some(r.expires? - secs);
+                Some(r.clone())
+            })
+            .collect()
+    }
+
     /// Drop expired rules.
     pub fn expire(&mut self) -> Vec<Rule> {
         let now = self.clock.now();
@@ -963,6 +975,25 @@ mod tests {
         e.set_rule(CURL, RuleAction::Default, RuleAction::Allow, Origin::Ask)
             .unwrap();
         assert!(e.on_app_exit(CURL).is_none());
+        assert!(e.rule(CURL).is_some());
+    }
+
+    #[test]
+    fn clock_going_back_keeps_the_remaining_rule_lifetime() {
+        let (mut e, clock) = engine();
+        e.set_temporary(EDGE, Direction::Out, RuleAction::Allow, 3600)
+            .unwrap();
+        e.set_rule(CURL, RuleAction::Default, RuleAction::Block, Origin::User)
+            .unwrap();
+        clock.advance(600);
+        clock.advance(-28_800); // NTP: the clock was 8 h fast
+        let changed = e.shift_deadlines(28_800);
+        assert_eq!(changed.len(), 1, "only rules with an expiry change");
+        assert_eq!(changed[0].app, app_key(EDGE));
+        clock.advance(2_999);
+        assert!(e.expire().is_empty(), "3000 s of the hour were left");
+        clock.advance(1);
+        assert_eq!(e.expire().len(), 1);
         assert!(e.rule(CURL).is_some());
     }
 }

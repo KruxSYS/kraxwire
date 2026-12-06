@@ -365,6 +365,13 @@ impl LiveRing {
         e.1 += bytes_out;
     }
 
+    /// Forget everything (after the wall clock went back: the held seconds carry timestamps
+    /// from the old clock, and `newest` would make the ring drop every new sample).
+    pub fn clear(&mut self) {
+        self.slots.iter_mut().for_each(|s| *s = None);
+        self.newest = i64::MIN;
+    }
+
     /// Rows with `from <= ts < to` still held by the ring.
     pub fn rows(&self, from: i64, to: i64) -> Vec<Row> {
         let mut out = Vec::new();
@@ -744,6 +751,28 @@ pub(crate) mod tests {
         ring.add(T0 - 10, &k1, 9, 9);
         assert!(ring.rows(T0 - 20, T0).is_empty());
         assert_eq!(ring.rows(T0, T0 + 301).len(), 1);
+    }
+
+    /// The VM's clock ran 8 h fast until NTP corrected it: without clear() the ring keeps
+    /// `newest` 8 h ahead and drops every new sample, so the live graph stays empty.
+    #[test]
+    fn live_ring_accepts_samples_again_after_the_clock_went_back() {
+        let mut ring = LiveRing::new(300);
+        let k = key("curl", "1.1.1.1", Proto::Tcp, 443);
+        ring.add(T0 + 28_800, &k, 5, 5);
+        ring.add(T0, &k, 100, 10);
+        assert_eq!(
+            ring.sample(T0).total_in,
+            0,
+            "dropped as older than the ring"
+        );
+        ring.clear();
+        ring.add(T0, &k, 100, 10);
+        assert_eq!(ring.sample(T0).total_in, 100);
+        assert!(
+            ring.rows(T0 + 1, i64::MAX).is_empty(),
+            "no stale future seconds"
+        );
     }
 
     #[test]

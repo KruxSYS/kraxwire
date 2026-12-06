@@ -125,7 +125,33 @@ impl Popups {
         let right = screen.x - MARGIN_RIGHT;
         let mut bottom = screen.y - MARGIN_BOTTOM;
 
-        // ---- toasts, newest at the bottom
+        // ---- the Ask prompt's state first: it is anchored in the corner, so it never moves
+        // under the pointer when toasts come and go (they stack above it).
+        let (pending, meta) = {
+            let m = be.model();
+            (m.ask.clone(), m.ask_meta.clone())
+        };
+        let ids: Vec<u64> = pending.iter().map(|r| r.id).collect();
+        if self.ask_hidden_for.as_ref().is_some_and(|h| *h != ids) {
+            // A new request (or one answered elsewhere): show again.
+            if ids
+                .iter()
+                .any(|i| !self.ask_hidden_for.as_ref().unwrap().contains(i))
+            {
+                self.ask_hidden_for = None;
+            }
+        }
+        let ask_idx = self.ask.sync(&pending);
+        if ask_idx.is_none() {
+            self.ask_hidden_for = None;
+        }
+        let ask_idx = ask_idx.filter(|_| self.ask_hidden_for.is_none());
+        let ask_pos = Pos2::new(right - ASK.x, bottom - ASK.y);
+        if ask_idx.is_some() {
+            bottom -= ASK.y + GAP;
+        }
+
+        // ---- toasts above it, newest at the bottom
         let visible: Vec<_> = self.toasts.visible().cloned().collect();
         for t in visible.iter().rev() {
             let pos = Pos2::new(right - TOAST.x, bottom - TOAST.y);
@@ -214,31 +240,13 @@ impl Popups {
             }
         }
 
-        // ---- Ask-to-connect prompt above the toasts
-        let (pending, meta) = {
-            let m = be.model();
-            (m.ask.clone(), m.ask_meta.clone())
-        };
-        let ids: Vec<u64> = pending.iter().map(|r| r.id).collect();
-        if self.ask_hidden_for.as_ref().is_some_and(|h| *h != ids) {
-            // A new request (or one answered elsewhere): show again.
-            if ids
-                .iter()
-                .any(|i| !self.ask_hidden_for.as_ref().unwrap().contains(i))
-            {
-                self.ask_hidden_for = None;
-            }
-        }
-        let Some(idx) = self.ask.sync(&pending) else {
-            self.ask_hidden_for = None;
+        // ---- Ask-to-connect prompt in the corner
+        let Some(idx) = ask_idx else {
             return actions;
         };
-        if self.ask_hidden_for.is_some() {
-            return actions;
-        }
         let r = pending[idx].clone();
         let info = meta.get(&r.app).cloned().unwrap_or_default();
-        let pos = Pos2::new(right - ASK.x, bottom - ASK.y);
+        let pos = ask_pos;
         let builder = ViewportBuilder::default()
             .with_title("Kraxwire \u{2013} connection request")
             .with_decorations(false)

@@ -72,6 +72,18 @@ impl Settings {
         self.snooze_until.is_some_and(|u| u > now)
     }
 
+    /// The wall clock went back by `secs`: an active snooze keeps its remaining time.
+    /// Returns whether anything changed.
+    pub fn shift_deadlines(&mut self, secs: i64) -> bool {
+        match &mut self.snooze_until {
+            Some(u) => {
+                *u -= secs;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Should this stored alert be shown as a notification (toast / tray popup)?
     ///
     /// Decision (A23/A25): a *disabled* type is never generated or stored. A *snoozed* alert
@@ -97,6 +109,16 @@ mod tests {
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
     }
+    #[test]
+    fn snooze_keeps_its_remaining_time_when_the_clock_goes_back() {
+        let mut s = Settings::default();
+        assert!(!s.shift_deadlines(28_800), "not snoozed: nothing to shift");
+        s.snooze_until = Some(30_000 + 3_600);
+        assert!(s.shift_deadlines(28_800));
+        assert!(s.snoozed(30_000 - 28_800 + 3_599));
+        assert!(!s.snoozed(30_000 - 28_800 + 3_600));
+    }
+
     #[test]
     fn a25_snoozed_alert_is_stored_but_not_notified() {
         use crate::alerts::{AlertEngine, AlertKind};

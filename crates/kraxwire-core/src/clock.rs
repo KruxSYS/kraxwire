@@ -54,6 +54,33 @@ impl Clock for FakeClock {
     }
 }
 
+/// How far the wall clock may step back (NTP adjustments) before it counts as a jump.
+pub const BACK_JUMP_TOLERANCE_S: i64 = 5;
+
+/// Notices the wall clock going backwards (an NTP correction of a wrong RTC, a manual change).
+/// Every "last done at" throttle and every deadline computed from the old clock is then off by
+/// the jump; the service shifts them back by the returned amount.
+#[derive(Debug, Default)]
+pub struct ClockWatch {
+    last: Option<i64>,
+}
+
+impl ClockWatch {
+    /// Feed the current time; `Some(seconds)` if the clock went back by more than the
+    /// tolerance since the previous call.
+    pub fn check(&mut self, now: i64) -> Option<i64> {
+        let back = self
+            .last
+            .map(|l| l - now)
+            .filter(|b| *b > BACK_JUMP_TOLERANCE_S);
+        self.last = Some(match (self.last, back) {
+            (Some(l), None) => l.max(now),
+            _ => now,
+        });
+        back
+    }
+}
+
 /// Start of the minute/hour/day (UTC) containing `t`.
 pub fn floor_to(t: i64, step: i64) -> i64 {
     t.div_euclid(step) * step
@@ -65,6 +92,24 @@ pub const DAY: i64 = 86_400;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_watch_reports_backward_jumps_only() {
+        let mut w = ClockWatch::default();
+        assert_eq!(w.check(1_000), None);
+        assert_eq!(w.check(1_001), None);
+        assert_eq!(w.check(1_100), None, "forward jumps are normal progress");
+        assert_eq!(w.check(1_097), None, "small steps back are tolerated");
+        assert_eq!(w.check(1_102), None);
+        // NTP corrects an RTC that ran 8 hours fast (the Windows test VM, 2026-12-06)
+        assert_eq!(w.check(1_102 - 28_800), Some(28_800));
+        assert_eq!(
+            w.check(1_103 - 28_800),
+            None,
+            "the new time is the new baseline"
+        );
+    }
+
     #[test]
     fn fake_clock_and_floors() {
         let c = FakeClock::at(1_000);

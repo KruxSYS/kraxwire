@@ -240,6 +240,13 @@ impl Capture {
         self.clock.now()
     }
 
+    /// The wall clock went back: restart the live ring (see [`LiveRing::clear`]).
+    ///
+    /// [`LiveRing::clear`]: crate::aggregate::LiveRing::clear
+    pub fn clock_went_back(&mut self) {
+        self.aggregator.ring.clear();
+    }
+
     /// Rows still in the live ring for `[from, to)` (5-minute graph).
     pub fn rows(&self, from: i64, to: i64) -> Vec<Row> {
         self.aggregator.ring.rows(from, to)

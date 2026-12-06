@@ -67,6 +67,20 @@ pub fn nt_to_dos(path: &str, drives: &[(String, String)]) -> String {
     path.to_string()
 }
 
+/// The inverse of [`nt_to_dos`], spelled as WFP's ALE app id is: `c:\x\a.exe` →
+/// `\device\harddiskvolume3\x\a.exe`, lower-cased. `None` if the path's drive is unknown
+/// (UNC paths, unmapped letters, pseudo-apps).
+pub fn dos_to_nt(path: &str, drives: &[(String, String)]) -> Option<String> {
+    let (drive, rest) = path.split_at_checked(2)?;
+    if !drive.ends_with(':') || !rest.starts_with('\\') {
+        return None;
+    }
+    let (_, device) = drives
+        .iter()
+        .find(|(d, _)| d.trim_end_matches('\\').eq_ignore_ascii_case(drive))?;
+    Some(format!("{}{}", device.trim_end_matches('\\'), rest).to_lowercase())
+}
+
 /// File name part of an app key (`c:\x\curl.exe` → `curl.exe`).
 pub fn app_file_name(key: &str) -> &str {
     key.rsplit(['\\', '/']).next().unwrap_or(key)
@@ -198,6 +212,28 @@ mod tests {
             r"\device\harddiskvolume10\a.exe"
         );
         assert_eq!(nt_to_dos("System", &drives), "System");
+    }
+
+    #[test]
+    fn dos_to_nt_builds_the_wfp_app_id_path() {
+        let drives = vec![
+            ("C:".to_string(), r"\Device\HarddiskVolume3".to_string()),
+            ("D:".to_string(), r"\Device\HarddiskVolume10\".to_string()),
+        ];
+        assert_eq!(
+            dos_to_nt(r"c:\KraxTest\Curl_A.exe", &drives).as_deref(),
+            Some(r"\device\harddiskvolume3\kraxtest\curl_a.exe")
+        );
+        assert_eq!(
+            dos_to_nt(r"D:\a.exe", &drives).as_deref(),
+            Some(r"\device\harddiskvolume10\a.exe")
+        );
+        // round trip with nt_to_dos
+        let nt = dos_to_nt(r"c:\x\a.exe", &drives).unwrap();
+        assert_eq!(nt_to_dos(&nt, &drives), r"C:\x\a.exe");
+        assert_eq!(dos_to_nt(r"e:\a.exe", &drives), None);
+        assert_eq!(dos_to_nt(r"\\server\share\a.exe", &drives), None);
+        assert_eq!(dos_to_nt("system", &drives), None);
     }
 
     #[test]
