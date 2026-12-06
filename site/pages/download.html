@@ -1,0 +1,53 @@
+<!-- title: Download Kraxwire for Windows -->
+<!-- description: Download Kraxwire for Windows 10 and 11 x64: the installer (service + GUI, upgrades in place) or the portable zip, with SHA-256 checksums. -->
+<!-- scripts: download.js -->
+    <section class="page-head">
+      <div class="container">
+        <h1>Download Kraxwire</h1>
+        <p>For Windows 10 and 11 (x64). The setup package is the whole release folder: unzip it and run
+          <code>install.cmd</code> — it copies the binaries to Program Files, installs and starts the service, registers
+          the logon task and a Start-menu shortcut, and upgrades in place when you run it again (rules, history and
+          settings are kept). The portable zip holds the three binaries for running without the install scripts.
+          Every file is listed with its SHA-256 checksum.</p>
+      </div>
+    </section>
+    <section>
+      <div class="container">
+        <div id="latest" aria-live="polite"><p class="muted">Loading the latest release…</p></div>
+        <noscript><p class="notice">Enable JavaScript to see the latest release, or use the <a href="/api/v1/releases">release list (JSON)</a>.</p></noscript>
+      </div>
+    </section>
+    <section class="block">
+      <div class="container">
+        <h2 class="section-title" id="all">All releases</h2>
+        <p class="section-sub">Every published version, newest first.</p>
+        <div id="all-releases"><p class="muted">Loading…</p></div>
+      </div>
+    </section>
+    <section class="block alt">
+      <div class="container grid grid-2">
+        <article class="card">
+          <h3>Windows SmartScreen</h3>
+          <p>Kraxwire's files are not code-signed, so Windows may show “Windows protected your PC” the first time you run
+            <code>install.cmd</code> or <code>kraxwire.exe</code>. Check the SHA-256 above, then choose <em>More info →
+            Run anyway</em>. The updater script verifies the download's hash before running the installer.</p>
+        </article>
+        <article class="card">
+          <h3>Automatic updates</h3>
+          <p>The site is the release server: <code>kraxwire-update.ps1</code> asks <code>/api/v1/version</code> for the
+            newest stable package, downloads it, verifies the SHA-256 and re-runs the installer — or schedule it as a
+            task with <code>-Schedule</code>. The in-app self-updater is the declared follow-up.</p>
+        </article>
+        <article class="card">
+          <h3>Installing</h3>
+          <p>Unzip the setup package and run <code>install.cmd</code> (or <code>install.ps1</code>); it asks for
+            administrator rights. <code>uninstall.ps1</code> removes the service, tasks and files; <code>-Purge</code>
+            also deletes the data. See the <a href="/docs">docs</a> for everything the installer does.</p>
+        </article>
+        <article class="card">
+          <h3>Requirements</h3>
+          <p>Windows 10 or 11, x64. The service runs as LocalSystem; the GUI can run un-elevated (read-only). No kernel
+            driver, no runtime DLLs, no account. Data lives in <code>%ProgramData%\Kraxwire</code>.</p>
+        </article>
+      </div>
+    </section>

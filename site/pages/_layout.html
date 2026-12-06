@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{title}}</title>
+  <meta name="description" content="{{description}}">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#07090c">
+  <link rel="icon" href="/favicon.svg?v={{version}}" type="image/svg+xml">
+  <link rel="canonical" href="https://kraxwire.kruxsys.com{{path}}">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Kraxwire by KruxSYS">
+  <meta property="og:title" content="{{title}}">
+  <meta property="og:description" content="{{description}}">
+  <meta property="og:url" content="https://kraxwire.kruxsys.com{{path}}">
+  <meta name="twitter:card" content="summary">
+  <link rel="stylesheet" href="/assets/css/site.css?v={{version}}">
+  <script src="/assets/js/site.js?v={{version}}" defer></script>
+{{scripts}}</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container">
+      <a class="brand" href="/"><img src="/assets/img/kraxwire-small.svg?v={{version}}" alt="" width="30" height="30"><span class="wordmark">Kraxwire</span></a>
+      <a class="by-krux" href="https://kruxsys.com/" title="kruxsys.com">by <span class="wordmark">Krux<span class="accent">SYS</span></span></a>
+      <nav class="nav" aria-label="Main">
+        <a href="/">Features</a>
+        <a href="/download">Download</a>
+        <a href="/changelog">Changelog</a>
+        <a href="/docs">Docs</a>
+        <a href="/privacy">Privacy</a>
+        <a href="https://github.com/KruxSYS/kraxwire">GitHub</a>
+      </nav>
+    </div>
+  </header>
+  <main id="main">
+{{body}}
+  </main>
+  <footer class="site-footer">
+    <div class="container">
+      <div class="foot-brand">
+        <a href="https://kruxsys.com/"><img src="/assets/img/kraxwire-small.svg?v={{version}}" alt="" width="28" height="28"><span class="wordmark">Krux<span class="accent">SYS</span></span></a>
+        <p>Kraxwire is a KruxSYS product: a network monitor and per-app firewall for Windows. Fully local: no account, no cloud, no telemetry.</p>
+      </div>
+      <nav class="foot-col" aria-label="Kraxwire">
+        <h2>Kraxwire</h2>
+        <ul>
+          <li><a href="/download">Download</a></li>
+          <li><a href="/changelog">Changelog</a></li>
+          <li><a href="/docs">Docs</a></li>
+          <li><a href="/privacy">Privacy</a></li>
+          <li><a href="https://github.com/KruxSYS/kraxwire">Source code</a></li>
+        </ul>
+      </nav>
+      <nav class="foot-col" aria-label="KruxSYS">
+        <h2>KruxSYS</h2>
+        <ul>
+          <li><a href="https://kruxsys.com/">kruxsys.com</a></li>
+          <li><a href="https://krunk.kruxsys.com/">Krunk</a></li>
+          <li><a href="https://screvia.kruxsys.com/">Screvia</a></li>
+          <li><a href="https://plexdio.kruxsys.com/">Plexdio</a></li>
+        </ul>
+      </nav>
+      <p class="foot-meta"><span>BUILD <span data-build>{{build}}</span></span><span>REV <span data-rev>{{rev}}</span></span><span>© <span data-year>2026</span> KruxSYS</span></p>
+    </div>
+  </footer>
+</body>
+</html>

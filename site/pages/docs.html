@@ -1,0 +1,124 @@
+<!-- title: Kraxwire docs — install, firewall, kraxctl, updates -->
+<!-- description: Install Kraxwire on Windows, how the firewall and its modes work, the tray and shortcuts, the kraxctl CLI, where the data lives, how to update and how to remove it. -->
+    <section class="page-head">
+      <div class="container">
+        <h1>Docs</h1>
+        <p>Installing, using and removing Kraxwire: the service, the firewall modes, the tray, the <code>kraxctl</code>
+          CLI, the data, updates and the rollback story.</p>
+      </div>
+    </section>
+    <section>
+      <div class="container docs-layout">
+        <nav class="toc" aria-label="Contents">
+          <ul>
+            <li><a href="#install">Install</a></li>
+            <li><a href="#firewall">Firewall</a></li>
+            <li><a href="#tray">Tray and shortcuts</a></li>
+            <li><a href="#kraxctl">kraxctl</a></li>
+            <li><a href="#data">Data</a></li>
+            <li><a href="#updates">Updates</a></li>
+            <li><a href="#uninstall">Uninstall</a></li>
+            <li><a href="#troubleshooting">Troubleshooting</a></li>
+          </ul>
+        </nav>
+        <div class="prose">
+          <h2 id="install">Install</h2>
+          <p>Download the setup package from the <a href="/download">download page</a> (the file is named
+            <code>Kraxwire-&lt;version&gt;-setup.zip</code>), unzip it anywhere and run <code>install.cmd</code> — or
+            <code>powershell -ExecutionPolicy Bypass -File install.ps1</code>. It asks for administrator rights.</p>
+          <p>The installer:</p>
+          <ol>
+            <li>copies the binaries to <code>C:\Program Files\Kraxwire</code> (<code>-InstallDir</code> to change);</li>
+            <li>installs and starts the service <code>KraxwireSvc</code> (LocalSystem, automatic start, restarts on failure);</li>
+            <li>registers the logon task <strong>Kraxwire GUI</strong>, which starts the app elevated and minimised to
+              the tray at logon (<code>-NoAutostart</code> to skip; the Settings page can switch it later);</li>
+            <li>creates a Start-menu shortcut (<code>-NoStartMenu</code> to skip) and starts the app (<code>-NoLaunch</code> to skip).</li>
+          </ol>
+          <p>Running it again upgrades in place: it stops the service, copies the new files and starts it again. Rules,
+            history and settings are kept. The portable zip holds only the three binaries
+            (<code>kraxwire.exe</code>, <code>kraxwire-service.exe</code>, <code>kraxctl.exe</code>); run
+            <code>kraxwire-service install</code> from an elevated prompt if you want the service from there.</p>
+          <p>The GUI can run un-elevated: it then talks to the service through the read-only View pipe and shows
+            “Restart as administrator” wherever a change would be refused. The service is what enforces the firewall.</p>
+
+          <h2 id="firewall">Firewall</h2>
+          <p>The Firewall page lists every app with traffic: publisher (or Unsigned), 24-hour traffic, connections and
+            status. Click an app's switch to block or allow it. Three modes, all unlocked:</p>
+          <ul class="checklist">
+            <li><strong>Click to Block</strong> — allow by default; block apps you choose, per direction.</li>
+            <li><strong>Ask to Connect</strong> — unknown apps start blocked; a popup asks (Allow / Block / Ask later)
+              with the app's icon, name, publisher, path and remote host. Answers apply live; Remember keeps them.
+              Apps already seen get automatic permits when the mode starts.</li>
+            <li><strong>Block All</strong> — every external connection is blocked (loopback, SSH and DNS via svchost
+              survive). Per-app rules are paused and restored, not deleted. Always asks for confirmation.</li>
+          </ul>
+          <p>Blocking is done with WFP user-mode filters of Kraxwire's own, so Windows Firewall's state is irrelevant —
+            Kraxwire works whether or not it is on. Rules persist across reboots and are re-applied by the service at
+            start. <em>Reset</em> restores defaults (everything unblocked); switching modes can keep the current rules
+            or restore defaults, and asks which.</p>
+          <p>System, MsMpEng (Defender) and Kraxwire itself cannot be blocked; the switch is disabled with the reason.</p>
+
+          <h2 id="tray">Tray and shortcuts</h2>
+          <p>Close the window and Kraxwire keeps running in the tray. The icon shows the state (normal, Block All,
+            snoozed, paused, unread alerts); the menu opens the app, switches the firewall mode, snoozes alerts, pauses
+            recording and opens Settings. Keyboard: <kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>4</kbd> open Graph, Usage,
+            Firewall and Alerts; <kbd>Ctrl</kbd>+<kbd>,</kbd> opens Settings; <kbd>Esc</kbd> closes dialogs, menus and
+            panes.</p>
+
+          <h2 id="kraxctl">kraxctl</h2>
+          <p><code>kraxctl.exe</code> is the CLI client for scripts and diagnostics. It talks to the service over the
+            same pipes the GUI uses:</p>
+          <pre><code>kraxctl status               # service, mode, firewall state
+kraxctl live                 # live per-app rates (one sample)
+kraxctl usage                # usage history (apps/hosts/types)
+kraxctl connections          # current connections per app
+kraxctl rules                # the firewall rule set
+kraxctl events               # Ask/Firewall/Alerts/Apps events as JSON lines
+kraxctl alerts               # alert list (--unread, --type, --severity)
+kraxctl mode click|ask|blockall   # the firewall mode
+kraxctl mode on|off          # firewall on/off
+kraxctl firewall on|off      # the Windows Firewall switch (for comparison)
+kraxctl rule block curl.exe  # block an app (allow|default|remove; in|out|both)
+kraxctl ask 12 allow remember # answer a pending Ask prompt
+kraxctl snooze 1h            # snooze alerts (30m|1h|1d|off)
+kraxctl recording pause      # pause recording (GlassWire's Incognito)</code></pre>
+          <p>Anything the GUI can do, kraxctl can do; the test scripts in the repo use it for the VM runs.</p>
+
+          <h2 id="data">Data</h2>
+          <p>Everything lives in <code>%ProgramData%\Kraxwire</code>: one SQLite database in WAL mode
+            (<code>kraxwire.db</code> — traffic samples, rollups, rules, alerts, settings), plus the service log.
+            Minute → hour → day rollups keep the history small; retention is set in Settings → History. The database
+            survives reboots, service restarts and upgrades. Back it up by copying the folder while the service is
+            stopped (or with <code>sqlite3 kraxwire.db ".backup"</code>).</p>
+
+          <h2 id="updates">Updates</h2>
+          <p>The website is the release server. The updater script checks the manifest, downloads the newest stable
+            package, verifies its SHA-256 and re-runs the installer:</p>
+          <pre><code>powershell -ExecutionPolicy Bypass -File scripts\win\kraxwire-update.ps1
+powershell -ExecutionPolicy Bypass -File kraxwire-update.ps1 -Schedule   # weekly task</code></pre>
+          <p>Or do it by hand: download the new setup package, unzip, run <code>install.cmd</code> — it upgrades in
+            place. The in-app self-updater (<code>kraxwire-service update</code>) is the declared follow-up.</p>
+
+          <h2 id="uninstall">Uninstall</h2>
+          <p>Run <code>uninstall.cmd</code> (or <code>uninstall.ps1</code>): it stops the service, removes its WFP
+            filters, deletes the service, the logon task, the Start-menu shortcut and the program files.
+            <code>-Purge</code> also deletes <code>%ProgramData%\Kraxwire</code>. From a command line,
+            <code>kraxwire-service uninstall</code> does the service part; the WFP state returns to the baseline
+            (verified with <code>netsh wfp show filters</code>).</p>
+
+          <h2 id="troubleshooting">Troubleshooting</h2>
+          <ul class="caveats">
+            <li><strong>An app is blocked and you don't know why:</strong> the Firewall page shows which app and which
+              direction; <code>kraxctl rules</code> lists every filter. Unblock it there, or <code>kraxctl rule unblock &lt;app&gt;</code>.</li>
+            <li><strong>The GUI says “Restart as administrator”:</strong> it is the read-only View pipe — relaunch from
+              the Start menu (the logon task) or accept the UAC prompt.</li>
+            <li><strong>Nothing is captured:</strong> check <code>kraxctl status</code> and the service log in
+              <code>%ProgramData%\Kraxwire</code>; the service must be running (ETW needs it).</li>
+            <li><strong>SmartScreen warns:</strong> the files are unsigned; check the SHA-256 on the download page and
+              choose More info → Run anyway.</li>
+            <li><strong>Rollback:</strong> install the previous version's setup package — the data and rules survive
+              the upgrade, so a reinstall of the older build restores the old behaviour.</li>
+          </ul>
+        </div>
+      </div>
+    </section>

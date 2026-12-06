@@ -1,0 +1,40 @@
+<!-- title: Kraxwire privacy — local-only, no telemetry -->
+<!-- description: What Kraxwire stores, what it sends anywhere (nothing), what the website serves, and how to delete everything. -->
+    <section class="page-head">
+      <div class="container">
+        <h1>Privacy</h1>
+        <p>Kraxwire is a network monitor and firewall that runs fully locally. This page states what it stores, what it
+          talks to, and what the website serves.</p>
+      </div>
+    </section>
+    <section>
+      <div class="container narrow">
+        <div class="prose">
+          <h2 id="the-app">The app</h2>
+          <p>Kraxwire measures traffic on your machine and enforces its own firewall. It stores everything in one
+            SQLite database in <code>%ProgramData%\Kraxwire</code>: traffic samples and their rollups, usage history,
+            the firewall rule set, alerts, the data-plan setting and the app list. The service writes a log beside it.</p>
+          <p><strong>It talks to no external service.</strong> No account, no cloud, no telemetry, no crash reporting,
+            no update check of its own. Traffic is measured with ETW and the IP Helper API (both local kernel
+            interfaces); connections are listed from the local TCP/UDP tables; blocking uses WFP user-mode filters.
+            Host names in the usage and alert views come from the machine's own DNS answers — Kraxwire never resolves
+            anything itself.</p>
+          <p>Network access the app needs is exactly what the firewall reports: the service's own capture and filter
+            updates go over the loopback and the WFP/IP Helper interfaces, and nothing leaves the machine on Kraxwire's
+            behalf. The graph can show your own traffic, of course — that is the point.</p>
+          <h2 id="pause">Pause recording</h2>
+          <p>GlassWire's Incognito, renamed. While recording is paused the graph stays live but nothing is written to
+            the database: no history, no usage, no alerts about new apps. Switch it from the tray menu or
+            <code>kraxctl recording pause</code>.</p>
+          <h2 id="the-website">The website</h2>
+          <p>This site is static: nginx serving pages, the release files and the update manifests from a volume. It has
+            no database, no sessions, no cookies and no analytics, no third-party CDNs or fonts (the fonts are bundled,
+            OFL). The download page fetches <code>/api/v1/version</code> and <code>/api/v1/releases</code> from the
+            same origin to show the latest release — the same endpoints the updater script uses.</p>
+          <h2 id="delete">Delete everything</h2>
+          <p>Uninstall with <code>uninstall.ps1 -Purge</code>, or delete <code>%ProgramData%\Kraxwire</code> by hand
+            while the service is stopped. That removes the database, the logs and the rules; the WFP filters go with
+            the uninstall.</p>
+        </div>
+      </div>
+    </section>
