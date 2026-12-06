@@ -128,6 +128,9 @@ impl SettingsView {
         let ess_dirty = self.essentials != self.essentials_base;
 
         // ---- save bar: title, state badges, Revert / Save (stays above the scrolled sections)
+        // Save and Revert replace the draft; `d` (this frame's working copy) follows below, or
+        // the end of the frame would write the old edits back (Revert did nothing before 1.2.0).
+        let mut replaced = false;
         ui.horizontal(|ui| {
             ui.label(theme::label("SYS / CONFIG").color(theme::ACCENT));
             ui.label(RichText::new("Settings").font(theme::semibold(20.0)));
@@ -186,6 +189,7 @@ impl SettingsView {
                         });
                         self.base = Some(s.clone());
                         self.draft = Some(s);
+                        replaced = true;
                     }
                     if ess_dirty {
                         be.send(Request::SetEssentials {
@@ -204,9 +208,15 @@ impl SettingsView {
                 {
                     self.draft = self.base.clone();
                     self.essentials = self.essentials_base.clone();
+                    replaced = true;
                 }
             });
         });
+        if replaced {
+            if let Some(dr) = self.draft.clone() {
+                d = dr;
+            }
+        }
         let hint = be.model().settings_hint.clone();
         if let Some(h) = hint {
             ui.horizontal(|ui| {

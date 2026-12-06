@@ -110,8 +110,9 @@ pub struct Model {
     pub graph: Vec<GraphPoint>,
     pub graph_for: Option<(GraphScale, GraphFilter, Option<i64>)>,
     pub graph_end: i64,
-    /// Breakdown for the graph page's left column over the visible span.
-    pub side: Option<UsageResult>,
+    /// Breakdowns for the graph page's left column (Apps / Traffic / Hosts) over the
+    /// visible span, one per group, so switching draws at once.
+    pub side: Vec<(UsageGroup, UsageResult)>,
     pub usage: Option<UsageResult>,
     pub usage_for: Option<UsageQuery>,
     /// Recent usage results by query, newest last (Apps / Hosts / Traffic Type of the shown
@@ -147,6 +148,16 @@ pub struct Model {
 const USAGE_CACHE: usize = 9;
 
 impl Model {
+    /// The graph page's left column for `group`.
+    pub fn side_for(&self, group: UsageGroup) -> Option<&UsageResult> {
+        self.side.iter().find(|(g, _)| *g == group).map(|(_, u)| u)
+    }
+
+    fn set_side(&mut self, group: UsageGroup, u: UsageResult) {
+        self.side.retain(|(g, _)| *g != group);
+        self.side.push((group, u));
+    }
+
     /// The usage result for `q`: the current one if it matches, else a cached one.
     pub fn usage_matching(&self, q: &UsageQuery) -> Option<UsageResult> {
         if self.usage_for.as_ref() == Some(q) {
@@ -586,6 +597,12 @@ impl Worker {
             Tab::Graph => {
                 let key = (w.scale, w.filter.clone(), w.paused_at);
                 let stale = self.model().graph_for.as_ref() != Some(&key);
+                // A left-column switch (Apps / Traffic / Hosts) never seen yet is fetched now
+                // instead of with the next graph tick (up to 1 s later, 5 s on long scales).
+                if !stale && self.model().side_for(w.side).is_none() {
+                    let end = self.model().graph_end;
+                    fetched |= self.fetch_side(w, w.side, end);
+                }
                 let every = if w.scale == GraphScale::Min5 {
                     Duration::from_secs(1)
                 } else {
@@ -606,18 +623,11 @@ impl Worker {
                         m.graph_end = end;
                         fetched = true;
                     }
-                    let span = w.scale.spec().span;
-                    let q = UsageQuery {
-                        from: end - span + 1,
-                        to: end + 1,
-                        group: w.side,
-                        direction: DirFilter::Both,
-                        net: NetFilter::Both,
-                        app: None,
-                    };
-                    if let Some(Response::Usage(u)) = self.ask(Request::GetUsage { query: q }) {
-                        self.model().side = Some(u);
+                    if stale {
+                        // New span: the other groups' lists are out of date.
+                        self.model().side.clear();
                     }
+                    self.fetch_side(w, w.side, end);
                 }
             }
             Tab::Usage => {
@@ -742,9 +752,43 @@ impl Worker {
         fetched
     }
 
-    /// On the Usage page, fetch the other breakdowns of the shown period (one per pass), so
-    /// switching Apps / Hosts / Traffic Type draws from the cache at once.
+    /// The graph page's left column for `group` over the span ending at `end`.
+    fn fetch_side(&mut self, w: &Wants, group: UsageGroup, end: i64) -> bool {
+        let span = w.scale.spec().span;
+        let q = UsageQuery {
+            from: end - span + 1,
+            to: end + 1,
+            group,
+            direction: DirFilter::Both,
+            net: NetFilter::Both,
+            app: None,
+        };
+        if let Some(Response::Usage(u)) = self.ask(Request::GetUsage { query: q }) {
+            self.model().set_side(group, u);
+            return true;
+        }
+        false
+    }
+
+    /// Fetch the breakdowns that are not shown (one per pass): the other groups of the graph
+    /// page's left column (every 5 s) and of the Usage page, so a switch draws at once.
     fn prefetch(&mut self, w: &Wants) -> bool {
+        if w.tab == Tab::Graph && self.model().graph_for.is_some() {
+            let end = self.model().graph_end;
+            for g in [UsageGroup::App, UsageGroup::TrafficType, UsageGroup::Host] {
+                if g == w.side {
+                    continue;
+                }
+                let missing = self.model().side_for(g).is_none();
+                if missing || self.due(side_key(g), Duration::from_secs(5)) {
+                    if missing {
+                        self.last.insert(side_key(g), Instant::now());
+                    }
+                    return self.fetch_side(w, g, end);
+                }
+            }
+            return false;
+        }
         if w.tab != Tab::Usage || self.model().usage_for.as_ref() != Some(&w.usage) {
             return false;
         }
@@ -762,6 +806,14 @@ impl Worker {
             return true;
         }
         false
+    }
+}
+
+fn side_key(g: UsageGroup) -> &'static str {
+    match g {
+        UsageGroup::App => "side-app",
+        UsageGroup::TrafficType => "side-type",
+        UsageGroup::Host => "side-host",
     }
 }
 
@@ -1045,6 +1097,25 @@ mod tests {
             };
             assert!(worker.model().usage_matching(&q).is_some(), "{g:?} cached");
         }
+    }
+
+    /// Req 2: the graph page's Apps / Traffic / Hosts switch draws from data fetched ahead.
+    #[test]
+    fn graph_side_groups_are_ready_before_the_switch() {
+        let (mut worker, _) = demo_worker();
+        let mut w = worker.wants.lock().unwrap().clone();
+        w.tab = Tab::Graph;
+        for _ in 0..4 {
+            worker.refresh(&w);
+        }
+        for g in [UsageGroup::App, UsageGroup::TrafficType, UsageGroup::Host] {
+            assert!(worker.model().side_for(g).is_some(), "{g:?} ready");
+        }
+        // And a never-seen group is fetched in the very pass that sees the switch.
+        worker.model().side.retain(|(g, _)| *g != UsageGroup::Host);
+        w.side = UsageGroup::Host;
+        worker.refresh(&w);
+        assert!(worker.model().side_for(UsageGroup::Host).is_some());
     }
 
     #[test]

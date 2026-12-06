@@ -162,8 +162,7 @@ impl GraphView {
     fn filter_list(&mut self, ui: &mut egui::Ui, be: &Backend, w: &crate::backend::Wants) {
         let entries = be
             .model()
-            .side
-            .as_ref()
+            .side_for(w.side)
             .map(|u| u.entries.clone())
             .unwrap_or_default();
         let selected_key: Option<String> = match w.side {
@@ -431,8 +430,7 @@ impl GraphView {
             (Some(a), _, _) => Some(theme::app_name(a)),
             (_, Some(h), _) => Some(
                 be.model()
-                    .side
-                    .as_ref()
+                    .side_for(UsageGroup::Host)
                     .and_then(|u| u.entries.iter().find(|e| &e.key == h))
                     .and_then(|e| e.label.clone())
                     .unwrap_or_else(|| h.clone()),
