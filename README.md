@@ -178,10 +178,13 @@ Frames are a little-endian `u32` length followed by JSON. `Hello{proto:1}` → `
 
 ## Configuration, data, backup and rollback
 - **Stack config**: `.env` (seeded from `.env.example` by `install.sh`; never committed) —
-  `MANIFEST_CACHE_CONTROL` and `DOWNLOAD_MAX_AGE` for the release endpoints, and the release stamp
-  `KRAXWIRE_VERSION` / `BUILD_DATE` / `GIT_REV` (version.json, footer, image labels; `install.sh`
-  exports them from `VERSION` and git, `.env` keeps `service_stage` and plain `docker compose up`
-  stamping the same). No secrets anywhere.
+  `MANIFEST_CACHE_CONTROL` and `DOWNLOAD_MAX_AGE` for the release endpoints, and the optional
+  `KRAXWIRE_REV` (the footer REV line; `install.sh` sets it from git, empty means `v<version>`).
+  No secrets anywhere. The site's version and build date are **not** configurable: the build reads
+  `VERSION` and the release date from `CHANGELOG.md` (compose `additional_contexts`, the root
+  `.dockerignore` sends only those two files), so a kept `.env` can never stamp a stale version.
+  (Until 1.1.0 they came from `KRAXWIRE_VERSION` / `BUILD_DATE` / `GIT_REV` in `.env`; ai-pipe keeps
+  `.env` across deploys, and the first 1.1.0 deploy showed 1.0.1. Those keys are ignored now.)
 - **Release data**: the named volume `kraxwire-releases` (`<project>_kraxwire-releases`, listed in
   `service.json` `persist`): `downloads/`, `api/releases.json`, `updates/` and `state/last-applied`.
   Back it up with
