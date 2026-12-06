@@ -46,6 +46,8 @@ struct KraxApp {
     start_hidden: bool,
     /// Exit was chosen: let the close through.
     quitting: bool,
+    /// Started by "Restart as administrator" (see [`backend::RELAUNCHED_ELEVATED`]).
+    relaunched_elevated: bool,
     /// Graph scale/auto-scale defaults from the settings were applied.
     graph_defaults_applied: bool,
 }
@@ -86,6 +88,7 @@ impl KraxApp {
             start_hidden,
             quitting: false,
             graph_defaults_applied: false,
+            relaunched_elevated: std::env::args().any(|a| a == backend::RELAUNCHED_ELEVATED),
         }
     }
 
@@ -432,8 +435,13 @@ impl KraxApp {
             egui::Frame::new().fill(theme::WARN_BG).inner_margin(6.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
+                    if self.relaunched_elevated && !can_change {
+                        // Restarting did not help: Windows handed out the same rights again.
+                        ui.label(RichText::new("\u{26a0} Read-only: Windows started Kraxwire without administrator rights. User Account Control may be turned off for this account; start Kraxwire from an elevated prompt or sign in as an administrator.").color(theme::TEXT));
+                    } else {
                     ui.label(RichText::new("\u{26a0} Read-only: changing firewall rules or answering connection prompts needs administrator rights.").color(theme::TEXT));
-                    if ui.button("Restart as administrator").clicked() {
+                    }
+                    if !self.relaunched_elevated && ui.button("Restart as administrator").clicked() {
                         match backend::relaunch_elevated() {
                             Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
                             Err(e) => self.notice = Some(format!("Could not restart elevated: {e}")),
@@ -556,7 +564,11 @@ impl eframe::App for KraxApp {
         if let Some(t) = self.tray.as_mut() {
             t.update(&view);
         }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.tray.is_some() {
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quitting
+            && !backend::quit_requested()
+            && self.tray.is_some()
+        {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.hide_window(ctx);
         }

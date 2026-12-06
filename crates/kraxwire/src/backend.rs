@@ -339,7 +339,10 @@ impl Worker {
                 Some(r)
             }
             Err(ServiceError::NotRunning) => {
-                self.model().conn = Some(Conn::ServiceNotRunning);
+                let mut m = self.model();
+                m.conn = Some(Conn::ServiceNotRunning);
+                // The last live second would otherwise stay on screen as "Active now".
+                m.live.clear();
                 None
             }
             Err(e) => {
@@ -413,7 +416,9 @@ impl Worker {
                         self.dirty_ask = true;
                     }
                     Event::ServiceStopping => {
-                        self.model().conn = Some(Conn::ServiceNotRunning);
+                        let mut m = self.model();
+                        m.conn = Some(Conn::ServiceNotRunning);
+                        m.live.clear();
                     }
                 }
             }
@@ -621,7 +626,11 @@ pub fn start_service_elevated() -> Result<(), String> {
 #[cfg(windows)]
 pub fn relaunch_elevated() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    kraxwire_win::security::run_elevated(&exe.to_string_lossy(), "").map_err(|e| e.to_string())
+    kraxwire_win::security::run_elevated(&exe.to_string_lossy(), RELAUNCHED_ELEVATED)
+        .map_err(|e| e.to_string())?;
+    // This copy must exit, not hide to the tray, whichever button asked for the restart.
+    QUIT_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
 }
 
 #[cfg(not(windows))]
@@ -631,6 +640,19 @@ pub fn start_service_elevated() -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn relaunch_elevated() -> Result<(), String> {
     Err("only available on Windows".into())
+}
+
+/// Argument of the copy started by [`relaunch_elevated`]: if Windows starts it without
+/// administrator rights anyway (User Account Control turned off and a restricted token), it
+/// says so instead of looking like nothing happened.
+pub const RELAUNCHED_ELEVATED: &str = "--relaunched-elevated";
+
+/// Set once this process has started its elevated replacement and must quit.
+pub static QUIT_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn quit_requested() -> bool {
+    QUIT_REQUESTED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Map a service error code to [`ServiceError`].
