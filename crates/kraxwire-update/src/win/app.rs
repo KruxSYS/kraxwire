@@ -283,6 +283,17 @@ fn update(ctx: &mut Ctx, args: &Args, elevated: bool) -> i32 {
             .error("a Kraxwire setup is running; try again when it has finished");
         return exitcode::BUSY;
     }
+    if !args.check {
+        // The previous update's setup moved the then-running kraxwire-update.exe aside (an in-use
+        // image cannot be overwritten, only renamed); it is no longer running now: remove it on
+        // every run, also when there is nothing to update.
+        let n = sys::remove_moved_aside(&install_dir);
+        if n > 0 {
+            ctx.log.info(format!(
+                "removed {n} file(s) an earlier setup moved aside (*.old-kraxwire)"
+            ));
+        }
+    }
 
     let manifest = match fetch_manifest(&site, &channel) {
         Ok(m) => m,
@@ -321,7 +332,7 @@ fn update(ctx: &mut Ctx, args: &Args, elevated: bool) -> i32 {
     let (Decision::Update { to, .. }, Some(m)) = (&decision, manifest.as_ref()) else {
         return exitcode::OK;
     };
-    apply(ctx, &site, m, to, &installed, &install_dir)
+    apply(ctx, &site, m, to, &installed)
 }
 
 fn remove_stale_downloads(updates: &Path) {
@@ -337,19 +348,7 @@ fn remove_stale_downloads(updates: &Path) {
     }
 }
 
-fn apply(
-    ctx: &mut Ctx,
-    site: &Site,
-    m: &Manifest,
-    to: &str,
-    installed: &str,
-    install_dir: &Path,
-) -> i32 {
-    let n = sys::remove_moved_aside(install_dir);
-    if n > 0 {
-        ctx.log
-            .info(format!("removed {n} file(s) an earlier setup moved aside"));
-    }
+fn apply(ctx: &mut Ctx, site: &Site, m: &Manifest, to: &str, installed: &str) -> i32 {
     if let Err(e) = sys::secure_dir(&ctx.updates) {
         ctx.log.error(e);
         return exitcode::USAGE;

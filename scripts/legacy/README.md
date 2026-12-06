@@ -18,7 +18,9 @@ They are kept for the migration story only:
   install.ps1 installation through the service's ImagePath, upgrades it in place (same folder,
   service, logon task and `%ProgramData%\Kraxwire`), deletes these scripts from the install folder
   and registers the Apps & features entry and the daily `kraxwire-update.exe` task.
-- `kraxwire-update.ps1` pointed at a 1.1.0 server downloads the setup.exe (its size and SHA-256
-  match the manifest), then `Expand-Archive` refuses the non-zip file and the script exits 1
-  before it stops anything: the 1.0.x installation stays as it was. The 1.1.0 Windows VM run
-  checks exactly this (step a0 in `.pipeline/v110-plan.md`).
+- `kraxwire-update.ps1` pointed at a 1.1.0 server exits 1 before it stops anything: the 1.0.x
+  installation stays as it was (1.1.0 Windows VM run, step a0 in `.pipeline/v110-plan.md`). It
+  fails at the download already: it names the download after the manifest's `file_name`, which
+  the update manifests (`updates/<channel>/<arch>.json`) never carried, so `Invoke-WebRequest`
+  gets a folder path ("Could not find a part of the path"). The 1.0.x script therefore never
+  completed an update against this server; 1.0.x machines were always updated by hand.

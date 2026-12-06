@@ -100,7 +100,8 @@ git worktree remove --force /work/kraxwire-v101 && rm -rf /work/kraxwire-v101-ta
 ```
 
 Publishing 1.1.0 switches `arch=x64-setup` to the exe at once: from then on a 1.0.x
-`kraxwire-update.ps1` stops with an error (it cannot unzip an exe) and changes nothing; 1.0.x
+`kraxwire-update.ps1` stops with an error and changes nothing (it never completed against this
+server anyway, see below); 1.0.x
 machines upgrade by running the 1.1.0 setup once by hand.
 
 ## Installing and updating Windows
@@ -151,8 +152,10 @@ machines upgrade by running the 1.1.0 setup once by hand.
     `kraxwire-update.exe` to `kraxwire-update.exe.old-kraxwire` (allowed for a running image) and
     writes the new one; the next run deletes the old file.
 - **Migration from 1.0.x:** run the 1.1.0 setup.exe once by hand (see above). The 1.0.x
-  `kraxwire-update.ps1` cannot install it: it stops at `Expand-Archive` with exit 1, before it
-  stops anything. The 1.0.x scripts live on in `scripts/legacy/` (not shipped).
+  `kraxwire-update.ps1` cannot install it: it exits 1 at the download step, before it stops
+  anything (verified on the VM, step a0). In fact it never could complete against this server:
+  it builds its download path from a `file_name` field the update manifests do not carry, so no
+  1.0.x machine has ever updated itself. The 1.0.x scripts live on in `scripts/legacy/` (not shipped).
 
 Two update mechanisms, one manifest: `kraxwire-update.exe` for Windows machines, `scripts/auto-update.sh`
 for the website stack.
