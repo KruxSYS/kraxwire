@@ -30,8 +30,8 @@ const GAP: f32 = 8.0;
 /// What the user did in a popup that the main window must handle.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PopupAction {
-    /// Open the main window on the Alerts tab.
-    OpenAlerts,
+    /// Open the main window on the Alerts tab with this alert selected.
+    OpenAlert(i64),
     /// Restart the GUI elevated (read-only Ask popup).
     Elevate,
 }
@@ -232,7 +232,7 @@ impl Popups {
                     sel: AlertSel::Ids(vec![id]),
                     read: true,
                 });
-                actions.push(PopupAction::OpenAlerts);
+                actions.push(PopupAction::OpenAlert(id));
                 dismiss = true;
             }
             if dismiss {

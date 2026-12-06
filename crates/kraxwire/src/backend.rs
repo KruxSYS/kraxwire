@@ -391,7 +391,22 @@ impl Worker {
                             self.model().new_toasts.push(alert);
                         }
                     }
-                    Event::FirewallChanged { .. } => self.dirty_rules = true,
+                    Event::FirewallChanged { enabled, mode } => {
+                        // Top bar and tray icon follow at once (a change made with kraxctl or
+                        // another window used to wait for the next status poll).
+                        let mut m = self.model();
+                        if let Some(s) = m.status.as_mut() {
+                            s.firewall_enabled = enabled;
+                            s.mode = mode;
+                        }
+                        if let Some(st) = m.fw_state.as_mut() {
+                            st.enabled = enabled;
+                            st.mode = mode;
+                        }
+                        drop(m);
+                        self.last.remove("status");
+                        self.dirty_rules = true;
+                    }
                     Event::AppSeen { .. } => self.dirty_apps = true,
                     Event::AskRequested { .. } | Event::AskResolved { .. } => {
                         self.dirty_rules = true;

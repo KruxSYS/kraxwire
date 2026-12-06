@@ -13,6 +13,8 @@ use crate::views::{card, empty};
 #[derive(Default)]
 pub struct AlertsView {
     selected: Option<i64>,
+    /// Scroll the selected row into view on the next frame (set by [`AlertsView::select`]).
+    scroll_to_selected: bool,
     confirm_delete_all: bool,
 }
 
@@ -187,10 +189,20 @@ impl AlertsView {
         self.dialogs(ui, be);
     }
 
-    fn row(&self, ui: &mut egui::Ui, a: &Alert) -> bool {
+    /// Select an alert (a clicked toast) and bring its row into view.
+    pub fn select(&mut self, id: i64) {
+        self.selected = Some(id);
+        self.scroll_to_selected = true;
+    }
+
+    fn row(&mut self, ui: &mut egui::Ui, a: &Alert) -> bool {
         let (rect, resp) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::click());
         let selected = self.selected == Some(a.id);
+        if selected && self.scroll_to_selected {
+            resp.scroll_to_me(Some(Align::Center));
+            self.scroll_to_selected = false;
+        }
         let p = ui.painter();
         if selected {
             p.rect_filled(rect, 3, theme::PANEL_HI);

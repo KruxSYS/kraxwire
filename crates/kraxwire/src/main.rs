@@ -402,6 +402,21 @@ impl KraxApp {
                             .color(theme::WARN),
                     );
                 }
+                // "Pause recording" silently drops history, so it must be visible.
+                let incognito = self
+                    .backend
+                    .model()
+                    .settings
+                    .as_ref()
+                    .is_some_and(|s| s.incognito);
+                if incognito {
+                    ui.add_space(12.0);
+                    ui.label(RichText::new("Recording paused").color(theme::WARN))
+                        .on_hover_text(
+                            "The graph stays live, but no traffic is stored. \
+                             Untick Pause recording in the tray menu to resume.",
+                        );
+                }
             });
         });
     }
@@ -573,7 +588,8 @@ impl eframe::App for KraxApp {
         // Popups (alert toasts, Ask prompt) work with the main window hidden too.
         for a in self.popups.show(&ctx, &self.backend) {
             match a {
-                PopupAction::OpenAlerts => {
+                PopupAction::OpenAlert(id) => {
+                    self.alerts.select(id);
                     self.go(Tab::Alerts);
                     self.show_window(&ctx);
                 }
