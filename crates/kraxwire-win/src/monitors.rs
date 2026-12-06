@@ -468,7 +468,9 @@ pub fn local_utc_offset_s() -> i32 {
 
 /// `INetworkListManager` on a COM multithreaded apartment owned by the calling thread.
 pub struct Connectivity {
-    nlm: INetworkListManager,
+    /// Released by hand in `drop`, before `CoUninitialize` (a field would be released after
+    /// it, with COM already torn down: the access violation every service stop hit up to 1.2.0).
+    nlm: std::mem::ManuallyDrop<INetworkListManager>,
 }
 
 impl Connectivity {
@@ -483,7 +485,9 @@ impl Connectivity {
                     CoUninitialize();
                     format!("NetworkListManager: {e}")
                 })?;
-            Ok(Connectivity { nlm })
+            Ok(Connectivity {
+                nlm: std::mem::ManuallyDrop::new(nlm),
+            })
         }
     }
 
@@ -496,7 +500,10 @@ impl Connectivity {
 
 impl Drop for Connectivity {
     fn drop(&mut self) {
-        unsafe { CoUninitialize() };
+        unsafe {
+            std::mem::ManuallyDrop::drop(&mut self.nlm);
+            CoUninitialize();
+        }
     }
 }
 
