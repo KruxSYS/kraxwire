@@ -272,6 +272,37 @@ pub fn app_chip(ui: &mut egui::Ui, key: &str, size: f32) {
     );
 }
 
+/// A label/value row for detail panes (Firewall, Alerts): a fixed label column and a value that
+/// never grows past the pane. Long values are ellipsized with the full text on hover; with
+/// `copy`, a Copy button sits at the right (paths, hashes).
+pub fn kv_row(ui: &mut egui::Ui, k: &str, v: &str, copy: bool) {
+    use egui::{Align, Layout, RichText};
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [86.0, 16.0],
+            egui::Label::new(RichText::new(k).small().color(TEXT_DIM)),
+        );
+        if copy {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .small_button("Copy")
+                    .on_hover_text(format!("Copy {}", k.to_lowercase()))
+                    .clicked()
+                {
+                    ui.ctx().copy_text(v.to_string());
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(v).small()).truncate())
+                        .on_hover_text(v);
+                });
+            });
+        } else {
+            ui.add(egui::Label::new(RichText::new(v).small()).truncate())
+                .on_hover_text(v);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -283,8 +283,21 @@ impl DemoService {
         tool.publisher = None;
         let mut old = chrome.clone();
         old.version = Some("130.0.6723.117".into());
+        // A long path and hash, as Windows Defender's (seen on the VM): the detail pane must
+        // keep them inside the pane (ellipsized, Copy) and the status bar visible.
+        let mut defender = chrome.clone();
+        defender.path = r"c:\programdata\microsoft\windows defender\platform\4.18.26100.4-0\mpdefendercoreservice.exe".into();
+        defender.name = "mpdefendercoreservice.exe".into();
+        defender.publisher = Some("Microsoft Windows Publisher".into());
+        defender.version = Some("4.18.26100.4".into());
+        defender.sha256 =
+            Some("dc06eb9cbe5a1ab4fe825441fa347e8a72ba14179c6edaf163830dbc4e987ad9".into());
         let e = &self.alerts;
         let mut list: Vec<(i64, Option<Alert>)> = vec![
+            (
+                now - 60,
+                e.first_activity(&defender, Some("52.123.129.14"), None),
+            ),
             (
                 now - 120,
                 e.first_activity(

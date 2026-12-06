@@ -612,34 +612,7 @@ fn detail_pane(
             });
         });
         ui.add_space(6.0);
-        // Label column + value column that never grows past the pane: long values are
-        // ellipsized with the full text on hover; path and hash can be copied.
-        let row = |ui: &mut egui::Ui, k: &str, v: &str, copy: bool| {
-            ui.horizontal(|ui| {
-                ui.add_sized(
-                    [86.0, 16.0],
-                    egui::Label::new(RichText::new(k).small().color(theme::TEXT_DIM)),
-                );
-                if copy {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .small_button("Copy")
-                            .on_hover_text(format!("Copy {}", k.to_lowercase()))
-                            .clicked()
-                        {
-                            ui.ctx().copy_text(v.to_string());
-                        }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.add(egui::Label::new(RichText::new(v).small()).truncate())
-                                .on_hover_text(v);
-                        });
-                    });
-                } else {
-                    ui.add(egui::Label::new(RichText::new(v).small()).truncate())
-                        .on_hover_text(v);
-                }
-            });
-        };
+        let row = theme::kv_row;
         row(ui, "Path", key, kraxwire_core::rules::is_file_key(key));
         if let Some(i) = info {
             if let Some(v) = &i.version {

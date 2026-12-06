@@ -135,12 +135,24 @@ impl AlertsView {
             return;
         }
         let now = now_s();
-        let avail = ui.available_size();
-        let detail_w = (avail.x * 0.38).clamp(280.0, 460.0);
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(
-                Vec2::new(avail.x - detail_w - 10.0, avail.y),
-                Layout::top_down(Align::Min),
+        // Fixed rectangles (as the Firewall tab since M11): a long path or hash in the detail
+        // pane can no longer widen it past the window and push the status bar out of view.
+        let full = ui.available_rect_before_wrap();
+        let detail_w = (full.width() * 0.38).clamp(280.0, 460.0);
+        let list_rect = egui::Rect::from_min_size(
+            full.min,
+            Vec2::new(full.width() - detail_w - 10.0, full.height()),
+        );
+        let pane_rect = egui::Rect::from_min_size(
+            egui::pos2(full.right() - detail_w, full.top()),
+            Vec2::new(detail_w, full.height()),
+        );
+        ui.allocate_rect(full, Sense::hover());
+        {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(list_rect)
+                    .layout(Layout::top_down(Align::Min)),
                 |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt("alerts-list")
@@ -171,11 +183,13 @@ impl AlertsView {
                         });
                 },
             );
-            ui.add_space(10.0);
-            ui.allocate_ui_with_layout(
-                Vec2::new(detail_w, avail.y),
-                Layout::top_down(Align::Min),
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(pane_rect)
+                    .layout(Layout::top_down(Align::Min)),
                 |ui| {
+                    ui.set_clip_rect(pane_rect.intersect(ui.clip_rect()));
+                    ui.set_max_width(detail_w);
                     let sel = self
                         .selected
                         .and_then(|id| alerts.iter().find(|a| a.id == id))
@@ -185,7 +199,7 @@ impl AlertsView {
                     }
                 },
             );
-        });
+        }
         self.dialogs(ui, be);
     }
 
@@ -261,7 +275,9 @@ impl AlertsView {
             ui.horizontal(|ui| {
                 icon(ui, a.kind, 34.0);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(&a.title).font(theme::heading(18.0)));
+                    ui.add(
+                        egui::Label::new(RichText::new(&a.title).font(theme::heading(18.0))).wrap(),
+                    );
                     ui.label(
                         RichText::new(format!(
                             "{} \u{00b7} {} \u{00b7} {}",
@@ -278,32 +294,30 @@ impl AlertsView {
                 });
             });
             ui.add_space(8.0);
-            ui.label(&a.body);
+            ui.add(egui::Label::new(&a.body).wrap());
             ui.add_space(8.0);
             if let Some(app) = &a.app {
                 ui.horizontal(|ui| {
                     theme::app_chip(ui, app, 20.0);
-                    ui.label(RichText::new(app).small());
+                    ui.label(RichText::new(theme::app_name(app)).small());
                 });
+                theme::kv_row(ui, "App", app, kraxwire_core::rules::is_file_key(app));
             }
             if let Some(h) = &a.host {
-                ui.label(RichText::new(format!("Host: {h}")).small());
+                theme::kv_row(ui, "Host", h, false);
             }
             if let serde_json::Value::Object(map) = &a.data {
-                egui::Grid::new("alert-data").num_columns(2).show(ui, |ui| {
-                    for (k, v) in map {
-                        if v.is_null() {
-                            continue;
-                        }
-                        ui.label(RichText::new(k).small().color(theme::TEXT_DIM));
-                        let text = match v {
-                            serde_json::Value::String(s) => s.clone(),
-                            other => other.to_string(),
-                        };
-                        ui.add(egui::Label::new(RichText::new(text).small()).wrap());
-                        ui.end_row();
+                for (k, v) in map {
+                    if v.is_null() || (k == "path" && a.app.is_some()) {
+                        continue;
                     }
-                });
+                    let text = match v {
+                        serde_json::Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    let copy = matches!(k.as_str(), "path" | "sha256" | "old" | "new");
+                    theme::kv_row(ui, k, &text, copy);
+                }
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
