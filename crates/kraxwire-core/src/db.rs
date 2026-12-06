@@ -246,15 +246,30 @@ impl Db {
         Ok(v)
     }
 
-    /// Paths of every app that has been seen (for auto_known permits).
+    /// Paths of every app that has used the network (for auto_known permits): stored traffic
+    /// to at least one non-loopback host. An app whose real connections were all blocked (an
+    /// unanswered Ask to connect prompt) has only loopback rows, e.g. curl's internal
+    /// socketpair, and must not be allowed silently the next time Ask to connect is turned on.
     pub fn known_app_paths(&self) -> DbResult<Vec<String>> {
-        let mut st = self
-            .conn
-            .prepare("SELECT path FROM apps WHERE first_seen > 0 ORDER BY path")?;
-        let v = st
-            .query_map([], |r| r.get(0))?
-            .collect::<Result<Vec<String>, _>>()?;
-        Ok(v)
+        let mut st = self.conn.prepare(
+            "SELECT DISTINCT a.path, h.ip FROM apps a
+             JOIN (SELECT app_id, host_id FROM traffic_minute
+                   UNION SELECT app_id, host_id FROM traffic_hour
+                   UNION SELECT app_id, host_id FROM traffic_day) t ON t.app_id = a.id
+             JOIN hosts h ON h.id = t.host_id
+             WHERE a.first_seen > 0",
+        )?;
+        let pairs = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let known: std::collections::BTreeSet<String> = pairs
+            .into_iter()
+            .filter(|(_, ip)| {
+                crate::netclass::classify_str(ip) != crate::netclass::NetClass::Loopback
+            })
+            .map(|(path, _)| path)
+            .collect();
+        Ok(known.into_iter().collect())
     }
 
     pub fn set_hostname(
@@ -719,7 +734,7 @@ mod tests {
     use super::*;
     use crate::aggregate::tests::{key, samples, T0};
     use crate::aggregate::{rollup, DirFilter, MinuteAccumulator};
-    use crate::clock::{HOUR, MINUTE};
+    use crate::clock::{DAY, HOUR, MINUTE};
     use crate::netclass::NetFilter;
     use crate::rules::FirewallMode;
     use crate::traffic_type::TrafficType;
@@ -928,6 +943,49 @@ mod tests {
             2,
             "curl + edge were seen; new.exe is known only via a rule"
         );
+    }
+
+    /// Found on the Windows VM: curl_c/curl_d were blocked in Ask to connect (never answered,
+    /// or "Ask later"); their only stored traffic was curl's loopback socketpair. Turning Ask
+    /// to connect off and on again must not hand them auto_known permits.
+    #[test]
+    fn apps_with_only_loopback_traffic_are_not_known() {
+        let mut db = Db::open_in_memory().unwrap();
+        let blocked = r"c:\kraxtest\curl_d.exe";
+        let used = r"c:\windows\system32\curl.exe";
+        let rows = vec![
+            Row {
+                ts: T0,
+                key: key(blocked, "127.0.0.1", Proto::Tcp, 50_000),
+                bytes_in: 10,
+                bytes_out: 10,
+            },
+            Row {
+                ts: T0,
+                key: key(blocked, "::1", Proto::Tcp, 50_001),
+                bytes_in: 10,
+                bytes_out: 10,
+            },
+            Row {
+                ts: T0,
+                key: key(used, "127.0.0.1", Proto::Tcp, 50_002),
+                bytes_in: 10,
+                bytes_out: 10,
+            },
+            Row {
+                ts: T0 + 60,
+                key: key(used, "93.184.216.34", Proto::Tcp, 443),
+                bytes_in: 1000,
+                bytes_out: 100,
+            },
+        ];
+        db.add_traffic(&rows, T0).unwrap();
+        assert_eq!(db.known_app_paths().unwrap(), vec![used.to_string()]);
+        // still known once the minute rows have been rolled up and pruned
+        db.rollup(T0 + 3 * DAY).unwrap();
+        db.conn.execute("DELETE FROM traffic_minute", []).unwrap();
+        assert!(db.tier_rows(Tier::Minute, 0, i64::MAX).unwrap().is_empty());
+        assert_eq!(db.known_app_paths().unwrap(), vec![used.to_string()]);
     }
 
     #[test]
