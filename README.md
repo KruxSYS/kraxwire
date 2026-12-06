@@ -15,7 +15,7 @@ VM: reproduced on 1.1.0, then after an update to 1.1.1 through `kraxwire-update.
 prompt or alert in ~16 min of SMB traffic in Ask to connect, SMB working in Block all, and a new
 app still prompting once. 1.1.0 verification: upgrade from a 1.0.1 install.ps1 installation, both
 wizards, the daily update task, the failure paths and uninstall (0 WFP filters left).
-Publishing 1.1.1 to the live site waits for the operator to apply the 1.1.1 stack (see Releases).
+1.1.1 is published on the live site (stack applied, live endpoint battery passed).
 Plans and progress live outside the repo, in the pipeline notes (`.pipeline/plan.md`, `progress.md`).
 
 ## Layout
