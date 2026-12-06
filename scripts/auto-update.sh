@@ -38,7 +38,10 @@ state() {  # state <read|write> [value]
 
 # --- the newest tag ------------------------------------------------------------------------------
 echo "== fetching tags"
-git fetch --tags --quiet origin 2>/dev/null || git fetch --tags --quiet || true
+# Best-effort: without GitHub credentials (a worker with no network, or no push yet) the local
+# tags are still there; the deploy works from the checked-out tag either way.
+git fetch --tags --quiet origin 2>/dev/null || git fetch --tags --quiet 2>/dev/null \
+    || echo "== git fetch failed (no credentials?); using the local tags"
 
 NEWEST=$(git tag --sort=-v:refname | grep -m1 '^v[0-9]' || true)
 [ -n "$NEWEST" ] || die "no v* tags on this repo"

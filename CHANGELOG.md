@@ -2,6 +2,23 @@
 
 All notable changes to Kraxwire. The format follows Keep a Changelog; versions are semantic.
 
+## [1.0.1] - 2026-12-06
+
+The first release through the website's release server: the upgrade path v1.0.0 → v1.0.1 with the
+stack updater and the Windows updater, and the same published releases surviving the redeploy.
+
+### Added
+
+- **Release 1.0.1** published through `scripts/publish-release.sh` into the releases volume; the
+  stack redeployed with `scripts/auto-update.sh` (newest tag > recorded tag), and the published
+  packages and the updater state (state/last-applied) survived the redeploy in the same volume.
+
+### Changed
+
+- `install.ps1` verifies every copied file against the package's SHA256SUMS before installing
+  and prints the installed version and the site URL; `kraxwire-update.ps1` verifies the
+  downloaded package's SHA-256 and every file inside it before running the installer.
+
 ## [1.0.0] - 2026-12-06
 
 The first stable release: the KruxSYS restyle, the website and release server, and the installer and

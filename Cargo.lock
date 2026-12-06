@@ -1951,7 +1951,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kraxctl"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "kraxwire-core",
  "kraxwire-win",
@@ -1960,7 +1960,7 @@ dependencies = [
 
 [[package]]
 name = "kraxwire"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -1973,7 +1973,7 @@ dependencies = [
 
 [[package]]
 name = "kraxwire-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -1986,7 +1986,7 @@ dependencies = [
 
 [[package]]
 name = "kraxwire-service"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -1999,7 +1999,7 @@ dependencies = [
 
 [[package]]
 name = "kraxwire-win"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "crossbeam-channel",
  "ferrisetw",
