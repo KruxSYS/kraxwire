@@ -11,6 +11,13 @@ services:
     build:
       context: ./site
       dockerfile: Dockerfile
+      # Stamped into version.json and the image labels by tools/render.py. install.sh (and
+      # auto-update.sh through it) sets these from the VERSION file and git; a plain
+      # `docker compose up` falls back to today/"local"/the VERSION file's version.
+      args:
+        KRAXWIRE_VERSION: ${KRAXWIRE_VERSION:-0.0.0}
+        BUILD_DATE: ${BUILD_DATE:-}
+        GIT_REV: ${GIT_REV:-}
     image: kraxwire-site:local
     restart: unless-stopped
     environment:

@@ -7,8 +7,8 @@
 # - --channel   stable (default) or beta.
 # - --dist-dir  where the release packages are (default dist/); they are produced by
 #               scripts/release.sh as Kraxwire-<version>-setup.zip and -portable.zip.
-# - --live      stage into the LIVE stack's volume (live-kraxwire, the deployed project)
-#               instead of the compose project's own (dev-kraxwire by default).
+# - --live      stage into the LIVE stack's volume (live-kraxwire_kraxwire-releases, the deployed
+#               project) instead of the compose project's own (dev-kraxwire_kraxwire-releases).
 #
 # The worker has no docker socket access to a volume path, so the staging runs inside a python
 # container (same image as the site build stage) that mounts the volume, dist/ and the scripts.
@@ -34,7 +34,11 @@ done
 # Version, date and notes come from CHANGELOG.md; the packages must exist.
 python3 -I "$PY" version VERSION >/dev/null
 NOTES_DATE=$(python3 -I "$PY" date CHANGELOG.md "$VERSION")
-python3 -I "$PY" notes CHANGELOG.md "$VERSION" >/dev/null
+# The version's CHANGELOG section on its own (stage takes a notes file, not the whole changelog).
+# It goes under the project tree: the dind daemon mounts /work but not the worker's /tmp.
+NOTES="$PWD/scripts/.kraxwire-notes.md"
+rm -f "$NOTES"
+python3 -I "$PY" notes CHANGELOG.md "$VERSION" > "$NOTES"
 
 SETUP="$DIST/Kraxwire-$VERSION-setup.zip"
 PORTABLE="$DIST/Kraxwire-$VERSION-portable.zip"
@@ -42,11 +46,13 @@ for f in "$SETUP" "$PORTABLE"; do
     [ -f "$f" ] || { echo "publish-release: missing $f (run scripts/release.sh first)" >&2; exit 1; }
 done
 
-# The volume name depends on the compose project: dev-kraxwire (staging) or live-kraxwire (live).
+# The volume name depends on the compose project (COMPOSE_PROJECT_NAME + "_" + the compose volume):
+# dev-kraxwire_kraxwire-releases (the compose project) or live-kraxwire_kraxwire-releases (the live
+# stack, the deployed project).
 if [ "$LIVE" = 1 ]; then
-    VOL=live-kraxwire-kraxwire-releases
+    VOL=live-kraxwire_kraxwire-releases
 else
-    VOL="${COMPOSE_PROJECT_NAME:-dev-kraxwire}-kraxwire-releases"
+    VOL="${COMPOSE_PROJECT_NAME:-dev-kraxwire}_kraxwire-releases"
 fi
 
 docker volume create "$VOL" >/dev/null
@@ -54,13 +60,13 @@ docker run --rm \
     -v "$VOL:/rel" \
     -v "$PWD/$DIST:/dist:ro" \
     -v "$PWD/scripts:/tools:ro" \
-    -v "$PWD/CHANGELOG.md:/CHANGELOG.md:ro" \
+    -v "$NOTES:/notes.md:ro" \
     -e VERSION -e CHANNEL -e NOTES_DATE \
     python:3.13-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e \
     python3 -I /tools/release_manifest.py stage /rel "$VERSION" "$CHANNEL" "$NOTES_DATE" \
-    /CHANGELOG.md /dist/Kraxwire-"$VERSION"-setup.zip /dist/Kraxwire-"$VERSION"-portable.zip
+    /notes.md /dist/Kraxwire-"$VERSION"-setup.zip /dist/Kraxwire-"$VERSION"-portable.zip
 
 echo "== published $VERSION ($CHANNEL) into $VOL"
-docker run --rm -v "$VOL:/rel" alpine:3.21 sh -c '
+docker run --rm -v "$VOL:/rel" alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab sh -c '
 ls /rel/downloads 2>/dev/null
 cat /rel/updates/stable/x64-setup.json 2>/dev/null'

@@ -47,11 +47,15 @@ fi
 mkdir -p dist
 rm -f dist/Kraxwire-*-setup.zip dist/Kraxwire-*-portable.zip
 
-# setup.zip: the whole dist folder under Kraxwire-<ver>/.
+# setup.zip: the whole dist folder under Kraxwire-<ver>/. (The release zips themselves are built
+# after the copy, but a previous failed run can leave *.tmp files next to them: exclude them.)
 STAGE=$(mktemp -d)
 mkdir -p "$STAGE/Kraxwire-$VERSION"
-cp dist/* "$STAGE/Kraxwire-$VERSION/"
-python3 -I "$PY" zip "dist/Kraxwire-$VERSION-setup.zip" "$STAGE" "Kraxwire-$VERSION" "$DATE"
+for f in dist/*; do
+    case "$f" in *.zip|*.zip.tmp) continue ;; esac
+    cp "$f" "$STAGE/Kraxwire-$VERSION/"
+done
+python3 -I "$PY" zip "dist/Kraxwire-$VERSION-setup.zip" "$STAGE/Kraxwire-$VERSION" "Kraxwire-$VERSION" "$DATE"
 rm -rf "$STAGE"
 
 # portable.zip: exes + README only.
@@ -61,7 +65,7 @@ for b in kraxwire.exe kraxwire-service.exe kraxctl.exe; do
     cp "dist/$b" "$STAGE/Kraxwire-$VERSION/"
 done
 cp dist/README.md "$STAGE/Kraxwire-$VERSION/" 2>/dev/null || true
-python3 -I "$PY" zip "dist/Kraxwire-$VERSION-portable.zip" "$STAGE" "Kraxwire-$VERSION" "$DATE"
+python3 -I "$PY" zip "dist/Kraxwire-$VERSION-portable.zip" "$STAGE/Kraxwire-$VERSION" "Kraxwire-$VERSION" "$DATE"
 rm -rf "$STAGE"
 
 ls -la dist/Kraxwire-*
