@@ -46,6 +46,8 @@ delete apps, allow local traffic, a startup gate, internet state toasts and Viru
 - **The firewall search box lost focus** after the first character.
 - **Closing or dismissing an alert popup now marks the alert read** (one that times out stays unread).
 - **Settings → Revert** did not undo unsaved edits.
+- **The service no longer crashes when it stops** (an access violation logged by Windows on every
+  stop since 1.0: a COM object was released after COM was shut down on its thread).
 
 ## [1.1.1] - 2026-12-06
 
