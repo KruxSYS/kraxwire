@@ -1,21 +1,38 @@
 # Kraxwire
 
 *Kraxwire by KruxSYS.* A network monitor and firewall for Windows 10/11 (x64), modelled on GlassWire's behaviour and layout:
-real-time traffic graph, usage history, alerts and a per-app firewall with Click to block,
-Ask to connect and Block all modes. Driverless: it uses ETW, IP Helper and the WFP user-mode API only.
+real-time traffic graph, usage history, alerts and a per-app firewall with Ask to connect,
+Click to block and Block all modes. Driverless: it uses ETW, IP Helper and the WFP user-mode API only.
 
-**Status:** 1.1.1 (stable). The product (service, GUI, kraxctl) is verified end-to-end on a real Windows VM.
-Since 1.1.0 it ships as one installer exe (`Kraxwire-<ver>-setup.exe`) with a single-exe updater
-(`kraxwire-update.exe`), next to the website and release server. 1.1.1 fixes Ask to connect
-prompting for System (PID 4) on every connection: System is always allowed in Ask to connect and
-Block all (its WFP permit matches the app id WFP reports for PID 4, UTF-16 "System"), drops for
-System, an essential app or Kraxwire itself never prompt or raise an Ask alert, and `system` rules
-left by answering such a prompt are removed when the service starts. Verified on the Windows 11
-VM: reproduced on 1.1.0, then after an update to 1.1.1 through `kraxwire-update.exe` no System
-prompt or alert in ~16 min of SMB traffic in Ask to connect, SMB working in Block all, and a new
-app still prompting once. 1.1.0 verification: upgrade from a 1.0.1 install.ps1 installation, both
-wizards, the daily update task, the failure paths and uninstall (0 WFP filters left).
-1.1.1 is published on the live site: the deployed stack is commit 89d533f; later commits (2f2e14f on) only touch the README and VM scripts, not the site image.
+![Kraxwire 1.2.0: live traffic graph with the Ask to Connect prompt](docs/screenshots/ask.png)
+
+| Firewall | Alerts |
+|---|---|
+| ![Firewall page](docs/screenshots/firewall.png) | ![Alerts page](docs/screenshots/alerts.png) |
+| **Usage** | **Settings** |
+| ![Usage page](docs/screenshots/usage.png) | ![Settings page](docs/screenshots/settings.png) |
+
+*Screenshots: Kraxwire 1.2.0 `--demo` (synthetic traffic) on the Windows 11 VM.*
+
+**Status:** 1.2.0 (stable). New in 1.2.0:
+
+- **Ask to connect by default** for new installs (listed first everywhere; upgrades keep their mode).
+- **No title bar:** Kraxwire draws its own (drag the logo, double-click to maximise, window buttons,
+  resizable edges). The app starts **as administrator** (manifest); the logon task starts it without a prompt.
+- **Delete an app from the firewall** (rules and filters go, usage stays; it returns as a new app).
+- **Allow all local connections** (LAN, link-local, multicast, broadcast) in every mode.
+- **Startup gate:** optionally block connections at startup until the service has applied the rules
+  (boot-time + persistent WFP filters; only loopback, DNS, DHCP, essentials and Kraxwire get through).
+- **Internet lost / restored** toasts with the outage length.
+- **VirusTotal**: analyse an app by its SHA-256 with your own key (DPAPI-encrypted), upload unknown files.
+- **Check for updates** in Settings, with Install; essentials **Browse…** with the native file dialog.
+- Fixed: tab and filter switches render at once (they lagged up to ~1 s); the firewall search keeps
+  focus while typing; closing a toast marks its alert read; Settings → Revert works.
+
+The product (service, GUI, kraxctl) is verified end-to-end on a real Windows VM. It ships as one
+installer exe (`Kraxwire-<ver>-setup.exe`) with a single-exe updater (`kraxwire-update.exe`), next to
+the website and release server (https://kraxwire.kruxsys.com). How the firewall works (WFP layers,
+weights, Ask to connect, limitations): `site/pages/docs.html#how-it-works`.
 Plans and progress live outside the repo, in the pipeline notes (`.pipeline/plan.md`, `progress.md`).
 
 ## Layout
@@ -96,12 +113,12 @@ volume (releases.json, the `updates/<channel>/<arch>.json` manifests, `downloads
 without one is refused, and since 1.1.0 the `x64-setup` package must be the setup.exe. Tags:
 `v<version>` on the release commit.
 
-**Publishing 1.1.1 to the live site (after the operator has applied the 1.1.1 stack; 1.1.0 is
+**Publishing 1.2.0 to the live site (after the operator has applied the 1.2.0 stack; 1.1.1 is
 already live):**
 
 ```sh
-scripts/publish-release.sh 1.1.1 --live          # x64-setup → setup.exe, x64 → portable.zip
-scripts/staging-battery.sh <live-url> 1.1.1 1.1.0 1.0.0
+scripts/publish-release.sh 1.2.0 --live          # x64-setup → setup.exe, x64 → portable.zip
+scripts/staging-battery.sh <live-url> 1.2.0 1.1.1 1.1.0 1.0.0
 ```
 
 Staging a release first: `service_stage`, then `docker volume ls` for the stage volume

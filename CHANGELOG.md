@@ -2,6 +2,51 @@
 
 All notable changes to Kraxwire. The format follows Keep a Changelog; versions are semantic.
 
+## [1.2.0] - 2026-12-06
+
+Ask to Connect by default, a window without a title bar, faster tabs, and new firewall tools:
+delete apps, allow local traffic, a startup gate, internet state toasts and VirusTotal lookups.
+
+### Added
+
+- **Delete an app from the firewall** (right-click or the detail pane, confirmed): its rules and
+  WFP filters are removed and it leaves the list; usage history stays. If it connects again it is
+  a new app, and Ask to Connect asks again. Also `kraxctl delete-app <path>` (administrators only).
+- **Allow all local connections** (Settings → Firewall protection, off by default): traffic to
+  loopback, 10/8, 172.16/12, 192.168/16, 169.254/16, multicast, broadcast, ::1, fe80::/10,
+  fc00::/7 and ff00::/8 is never prompted or blocked, in every mode and even for blocked apps.
+- **Block connections at startup until Kraxwire is ready** (off by default; needs Start with
+  Windows): boot-time and persistent WFP filters let only loopback, DNS, DHCP, local traffic (if
+  allowed), the essentials and Kraxwire through until the service has applied your rules.
+- **Internet connection lost / restored** alerts with a toast each; the restored one says how long
+  the outage lasted (10 s debounce; can be turned off under Alerts).
+- **Analyse on VirusTotal** for any app (Firewall and Usage, right-click): detection counts, last
+  analysis date and a link to the report; an upload for files VirusTotal does not know (over 32 MB
+  through an upload URL); clear messages for a bad key and the rate limit. Your API key is stored
+  encrypted with Windows DPAPI for your user.
+- **Check for updates** in Settings, with an **Install** button that runs `kraxwire-update.exe`.
+- **Browse…** next to the firewall essentials field (the native file dialog, `*.exe`).
+- **Window buttons and edges:** minimise, maximise/restore and close at the top right; drag the
+  logo to move the window, double-click it to maximise; resize from every edge.
+
+### Changed
+
+- **Ask to Connect is the default mode** for new installs and is listed first in the firewall
+  page, the tray menu and the mode menu. Existing installs keep their mode.
+- **No Windows title bar:** Kraxwire draws its own title area in its colours.
+- **The app starts as administrator** (its manifest asks for it). Start with Windows starts it
+  elevated without a UAC prompt; the read-only mode remains for other cases.
+- `kraxwire-update.exe` is one of Kraxwire's own programs, so updates are never blocked or prompted.
+- The website shows real screenshots and a "How the firewall works" section in the docs.
+
+### Fixed
+
+- **Switching Apps / Traffic / Hosts, Usage breakdowns, tabs and alert filters was slow** (up to
+  about a second): the new view now draws on the next frame.
+- **The firewall search box lost focus** after the first character.
+- **Closing or dismissing an alert popup now marks the alert read** (one that times out stays unread).
+- **Settings → Revert** did not undo unsaved edits.
+
 ## [1.1.1] - 2026-12-06
 
 System process no longer prompted in Ask to Connect.

@@ -1,5 +1,5 @@
 <!-- title: Kraxwire — network monitor and firewall for Windows -->
-<!-- description: Kraxwire is a network monitor and per-app firewall for Windows 10/11: a live traffic graph, usage history, alerts and a firewall with Click to Block, Ask to Connect and Block All. Driverless, fully local, no account and no telemetry. -->
+<!-- description: Kraxwire is a network monitor and per-app firewall for Windows 10/11: a live traffic graph, usage history, alerts and a firewall with Ask to Connect, Click to Block and Block All. Driverless, fully local, no account and no telemetry. -->
 <!-- path: / -->
     <section class="hero">
       <div class="container">
@@ -17,50 +17,17 @@
           <ul class="readouts" role="list">
             <li><span>PLATFORM</span><b>Windows 10/11 x64</b></li>
             <li><span>MODES</span><b>03</b></li>
-            <li><span>DRIVER</span><b>None</b></li>
             <li><span>TELEMETRY</span><b>None</b></li>
           </ul>
           <ul class="meta" role="list"><li id="latest-version">Windows 10/11 x64</li><li>One setup.exe or a portable zip</li><li><a href="/privacy">Privacy</a></li></ul>
         </div>
-        <figure class="mockup schematic" aria-hidden="true">
-          <figcaption class="schematic-label"><span>FIG.01</span><span>SYSTEM MAP</span><span class="schematic-meta">N=07</span></figcaption>
-          <div class="schematic-stage"><svg class="sx" viewBox="0 0 640 400" width="640" height="400" focusable="false" aria-hidden="true">
-            <defs><pattern id="sx-grid" width="20" height="20" patternUnits="userSpaceOnUse"><path class="sx-gridline" d="M20 0H0V20"/></pattern></defs>
-            <rect class="sx-bg" width="640" height="400" fill="url(#sx-grid)"/>
-            <path class="sx-axis" d="M0 200H640M320 0V400"/>
-            <polyline class="sx-trace" points="280,176 280,120 159.1,120 159.1,112.2"/>
-            <polyline class="sx-trace" points="360,176 360,120 480.9,120 480.9,112.2"/>
-            <polyline class="sx-trace" points="360,224 360,265 443.2,265 443.2,287.8"/>
-            <polyline class="sx-trace" points="320,224 320,250 257.6,250 257.6,287.8"/>
-            <polyline class="sx-trace" points="300,224 300,250 76,250 76,287.8"/>
-            <polyline class="sx-trace" points="340,224 340,250 575.2,250 575.2,287.8"/>
-            <circle class="sx-via" cx="280" cy="176" r="3"/><circle class="sx-via" cx="360" cy="176" r="3"/><circle class="sx-via" cx="360" cy="224" r="3"/><circle class="sx-via" cx="320" cy="224" r="3"/><circle class="sx-via" cx="300" cy="224" r="3"/><circle class="sx-via" cx="340" cy="224" r="3"/>
-            <g class="sx-hub"><rect class="sx-box" x="260" y="176" width="120" height="48"/><text x="320" y="205" text-anchor="middle">KRUXSYS</text></g>
-            <g class="sx-node">
-              <rect class="sx-box" x="107.1" y="74.2" width="104" height="38"/><circle class="sx-led" cx="119.1" cy="93.2" r="3.5"/>
-              <text x="131.1" y="97.7">KRUNK</text><text class="sx-idx" x="107.1" y="68.2">MOD/01</text>
-            </g>
-            <g class="sx-node">
-              <rect class="sx-box" x="428.9" y="74.2" width="104" height="38"/><circle class="sx-led" cx="440.9" cy="93.2" r="3.5"/>
-              <text x="452.9" y="97.7">SCREVIA</text><text class="sx-idx" x="428.9" y="68.2">MOD/02</text>
-            </g>
-            <g class="sx-node">
-              <rect class="sx-box" x="391.2" y="287.8" width="104" height="38"/><circle class="sx-led" cx="403.2" cy="306.8" r="3.5"/>
-              <text x="415.2" y="311.3">PLEXDIO</text><text class="sx-idx" x="391.2" y="281.8">MOD/03</text>
-            </g>
-            <g class="sx-node">
-              <rect class="sx-box" x="152" y="287.8" width="211.2" height="38"/><circle class="sx-led" cx="164" cy="306.8" r="3.5"/>
-              <text x="176" y="311.3">JUNGLE LEOPARD DISPLAY</text><text class="sx-idx" x="152" y="281.8">MOD/04</text>
-            </g>
-            <g class="sx-node">
-              <rect class="sx-box" x="24" y="287.8" width="104" height="38"/><circle class="sx-led" cx="36" cy="306.8" r="3.5"/>
-              <text x="48" y="311.3">KLEX</text><text class="sx-idx" x="24" y="281.8">MOD/05</text>
-            </g>
-            <g class="sx-node">
-              <rect class="sx-box" x="523.2" y="287.8" width="104" height="38"/><circle class="sx-led" cx="535.2" cy="306.8" r="3.5"/>
-              <text x="547.2" y="311.3">KRAXWIRE</text><text class="sx-idx" x="523.2" y="281.8">MOD/06</text>
-            </g>
-          </svg></div>
+        <figure class="mockup schematic shot">
+          <figcaption class="schematic-label"><span>FIG.01</span><span>APP · KRAXWIRE 1.2.0</span><span class="schematic-meta">GRAPH + ASK</span></figcaption>
+          <div class="schematic-stage"><picture>
+            <source type="image/webp" srcset="/assets/img/screenshots/ask.webp">
+            <img src="/assets/img/screenshots/ask.png" width="1280" height="752" fetchpriority="high"
+                 alt="Kraxwire on Windows 11: the live traffic graph with per-app totals on the left, and the Ask to Connect prompt for an unsigned setup_tool.exe in the corner">
+          </picture></div>
         </figure>
       </div>
     </section>
@@ -94,8 +61,8 @@
           <article class="card">
             <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M12 8v4M12 15h.01"/></svg></div>
             <h3>Ask to Connect</h3>
-            <p>Unknown apps start blocked; a popup shows the icon, name, publisher, path and remote host with
-              Allow / Block / Ask later. Your answer applies live; remember keeps it.</p>
+            <p>The default mode. Unknown apps start blocked; a popup shows the icon, name, publisher, path and
+              remote host with Allow / Block / Ask later. Your answer applies live; remember keeps it.</p>
           </article>
           <article class="card">
             <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><rect x="5" y="11" width="14" height="10"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
@@ -126,6 +93,24 @@
             <h3>Fully local</h3>
             <p>One SQLite WAL database in ProgramData, no accounts, no cloud, no telemetry, no paywall. ETW, IP Helper
               and WFP user-mode filters only — no kernel driver.</p>
+          </article>
+          <article class="card">
+            <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16 16l5 5M8 11h6M11 8v6"/></svg></div>
+            <h3>VirusTotal lookups</h3>
+            <p>Right-click an app and analyse it on VirusTotal with your own API key: detections, last analysis and a
+              link to the report, or an upload when VirusTotal has never seen the file.</p>
+          </article>
+          <article class="card">
+            <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M12 2v6M5 9a8 8 0 1 0 14 0"/></svg></div>
+            <h3>Startup protection</h3>
+            <p>Optionally block connections while Windows starts, until the service has applied your rules: boot-time
+              and persistent WFP filters let only loopback, DNS, DHCP and your essentials through.</p>
+          </article>
+          <article class="card">
+            <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z"/><path d="M14 17h6M17 14v6"/></svg></div>
+            <h3>Local network, your call</h3>
+            <p>Allow all local connections — LAN, link-local, multicast, broadcast — in every mode, delete an app from
+              the firewall to forget it, and check for updates from Settings.</p>
           </article>
         </div>
       </div>
@@ -199,14 +184,55 @@
       </div>
     </section>
 
-    <section class="block alt">
+    <section class="block alt" id="screenshots">
+      <div class="container">
+        <p class="kicker"><span>03</span>Screenshots</p>
+        <h2 class="section-title">The app, as it runs</h2>
+        <p class="section-sub">Kraxwire 1.2.0 on Windows 11, in demo mode (synthetic traffic, no personal data).</p>
+        <div class="gallery">
+          <figure class="mockup shot">
+            <picture><source type="image/webp" srcset="/assets/img/screenshots/firewall.webp">
+              <img src="/assets/img/screenshots/firewall.png" width="1280" height="752" loading="lazy" decoding="async"
+                   alt="Firewall page: mode switch with Ask to Connect first, the pending Ask request, the app list with traffic and status, and the details of chrome.exe with Analyse on VirusTotal and Delete from firewall"></picture>
+            <figcaption>Firewall: modes, pending requests, per-app rules</figcaption>
+          </figure>
+          <figure class="mockup shot">
+            <picture><source type="image/webp" srcset="/assets/img/screenshots/alerts.webp">
+              <img src="/assets/img/screenshots/alerts.png" width="1280" height="752" loading="lazy" decoding="async"
+                   alt="Alerts page: today's alerts with unread markers and the details of an Ask to Connect alert"></picture>
+            <figcaption>Alerts: filters, read state, details</figcaption>
+          </figure>
+          <figure class="mockup shot">
+            <picture><source type="image/webp" srcset="/assets/img/screenshots/usage.webp">
+              <img src="/assets/img/screenshots/usage.png" width="1280" height="752" loading="lazy" decoding="async"
+                   alt="Usage page: today's incoming and outgoing totals, the data plan at its limit and per-app usage bars"></picture>
+            <figcaption>Usage: per app, host and traffic type</figcaption>
+          </figure>
+          <figure class="mockup shot">
+            <picture><source type="image/webp" srcset="/assets/img/screenshots/graph.webp">
+              <img src="/assets/img/screenshots/graph.png" width="1280" height="752" loading="lazy" decoding="async"
+                   alt="Graph page: five minutes of incoming and outgoing traffic with the per-app list on the left"></picture>
+            <figcaption>Graph: live traffic, five scales</figcaption>
+          </figure>
+          <figure class="mockup shot">
+            <picture><source type="image/webp" srcset="/assets/img/screenshots/settings.webp">
+              <img src="/assets/img/screenshots/settings.png" width="1280" height="752" loading="lazy" decoding="async"
+                   alt="Settings page: general, graph, notifications, data plan, history and firewall essentials sections"></picture>
+            <figcaption>Settings: everything on one page</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="block">
       <div class="container grid grid-2">
         <article class="card">
           <h3>System requirements</h3>
           <ul class="checklist">
             <li>Windows 10 or 11, 64-bit (x64). No kernel driver, no MinGW runtime DLLs</li>
             <li>About 40 MB of disk for the program, plus the database and logs in <code>ProgramData\Kraxwire</code></li>
-            <li>Runs as the LocalSystem service; the GUI can be read-only without elevation</li>
+            <li>Runs as the LocalSystem service; the app asks for administrator rights (Start with Windows starts it
+              elevated without a prompt)</li>
           </ul>
         </article>
         <article class="card">
@@ -214,7 +240,8 @@
           <ul class="caveats">
             <li>Verified end-to-end on a real Windows 11 VM (installer, service, firewall, alerts, tray); the GUI is also tested under Wine on Linux.</li>
             <li>The files are not code-signed, so Windows SmartScreen may warn the first time they run. Check the SHA-256 on the download page.</li>
-            <li>It blocks with WFP user-mode filters of its own, so Windows Firewall's own state is irrelevant.</li>
+            <li>It blocks with WFP user-mode filters of its own; Windows Firewall keeps working alongside, and a block
+              from either one wins. See <a href="/docs#how-it-works">How the firewall works</a>.</li>
             <li>Updates: one <code>setup.exe</code> installs and upgrades. The daily <code>kraxwire-update.exe</code> task asks this site for a newer one, checks its size and SHA-256, and runs it silently; data and rules stay.</li>
           </ul>
         </article>

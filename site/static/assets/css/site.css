@@ -345,18 +345,15 @@ details[open] summary { margin-bottom: .5rem; }
 .schematic-label > span:first-child { color: var(--signal); }
 .schematic-meta { margin-left: auto; }
 .schematic-stage { position: relative; }
-.sx-bg { fill: none; }
-.sx-gridline { stroke: rgba(42, 52, 66, .5); fill: none; }
-.sx-axis { stroke: rgba(42, 52, 66, .8); }
-.sx-trace { fill: none; stroke: var(--signal); stroke-width: 1.5; }
-.sx-via { fill: var(--signal); }
-.sx-hub text { fill: var(--text); font: 600 13px var(--mono); letter-spacing: .1em; }
-.sx-box { fill: var(--panel); stroke: var(--line-2); }
-.sx-node text { fill: var(--text); font: 600 12px var(--mono); letter-spacing: .08em; }
-.sx-idx { fill: var(--muted) !important; font: 10px var(--mono) !important; letter-spacing: .12em; }
-.sx-led { fill: var(--signal); }
-.sx-pin { fill: var(--line-2); }
-.sx-port { stroke: var(--line-2); }
+/* Real screenshots (1.2.0): the hero FIG.01 and the gallery */
+.shot img { display: block; width: 100%; height: auto; }
+.shot picture { display: block; }
+.gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; margin-top: 2rem; }
+.gallery > :first-child { grid-column: 1 / -1; }
+.gallery figcaption {
+  padding: .55rem .85rem; border-top: 1px solid var(--line); color: var(--muted);
+  font: .72rem/1.4 var(--mono); letter-spacing: .12em; text-transform: uppercase;
+}
 
 /* "A closer look" mocks: HTML, so the text keeps its size at every width (an SVG's text scales
    with its viewBox). Each mock adapts to its own width (container queries), not the viewport's. */
@@ -465,9 +462,8 @@ main:has(> section.alt:last-child) > section.alt:last-child { border-bottom: 0; 
   .by-krux { margin-left: auto; }
   .grid-3, .grid-2 { grid-template-columns: 1fr; }
   .grid-3 > :last-child:nth-child(odd) { grid-column: auto; }
-  .readouts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
-  .readouts li:nth-child(2n) { border-right: 0; }
-  .readouts li:nth-child(-n + 2) { border-bottom: 1px solid var(--line); }
+  .readouts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+  .gallery { grid-template-columns: 1fr; gap: 1rem; }
   .release-card { grid-template-columns: 1fr; }
   .facts { grid-template-columns: 1fr; gap: .1rem; }
   .facts dd { margin-bottom: .5rem; }

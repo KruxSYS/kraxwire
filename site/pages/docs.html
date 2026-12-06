@@ -13,6 +13,7 @@
           <ul>
             <li><a href="#install">Install</a></li>
             <li><a href="#firewall">Firewall</a></li>
+            <li><a href="#how-it-works">How the firewall works</a></li>
             <li><a href="#tray">Tray and shortcuts</a></li>
             <li><a href="#kraxctl">kraxctl</a></li>
             <li><a href="#data">Data</a></li>
@@ -48,25 +49,135 @@ Kraxwire-1.1.0-setup.exe /S /SITE=https://mirror.example   # the updater's relea
             installation made with <code>install.cmd</code>. The portable zip holds only the three binaries
             (<code>kraxwire.exe</code>, <code>kraxwire-service.exe</code>, <code>kraxctl.exe</code>); run
             <code>kraxwire-service install</code> from an elevated prompt if you want the service from there.</p>
-          <p>The GUI can run un-elevated: it then talks to the service through the read-only View pipe and shows
-            “Restart as administrator” wherever a change would be refused. The service is what enforces the firewall.</p>
+          <p>Since 1.2.0 the app asks for administrator rights when you start it (the logon task starts it elevated
+            without a prompt). Started without them (for example by another tool) it talks to the service through the
+            read-only View pipe and shows “Restart as administrator” wherever a change would be refused. The service
+            is what enforces the firewall.</p>
 
           <h2 id="firewall">Firewall</h2>
           <p>The Firewall page lists every app with traffic: publisher (or Unsigned), 24-hour traffic, connections and
             status. Click an app's switch to block or allow it. Three modes, all unlocked:</p>
           <ul class="checklist">
+            <li><strong>Ask to Connect</strong> (the default for new installs since 1.2.0; an upgrade keeps the mode
+              it had) — unknown apps start blocked; a popup asks (Allow / Block / Ask later) with the app's icon,
+              name, publisher, path and remote host. Answers apply live; Remember keeps them. Apps already seen get
+              automatic permits when you switch to this mode.</li>
             <li><strong>Click to Block</strong> — allow by default; block apps you choose, per direction.</li>
-            <li><strong>Ask to Connect</strong> — unknown apps start blocked; a popup asks (Allow / Block / Ask later)
-              with the app's icon, name, publisher, path and remote host. Answers apply live; Remember keeps them.
-              Apps already seen get automatic permits when the mode starts.</li>
             <li><strong>Block All</strong> — every external connection is blocked (loopback, SSH and DNS via svchost
               survive). Per-app rules are paused and restored, not deleted. Always asks for confirmation.</li>
           </ul>
-          <p>Blocking is done with WFP user-mode filters of Kraxwire's own, so Windows Firewall's state is irrelevant —
-            Kraxwire works whether or not it is on. Rules persist across reboots and are re-applied by the service at
-            start. <em>Reset</em> restores defaults (everything unblocked); switching modes can keep the current rules
+          <p>Blocking is done with WFP user-mode filters of Kraxwire's own, so Kraxwire works whether or not Windows
+            Firewall is on (a block from either one wins; see below). Rules persist across reboots and are re-applied
+            by the service at start. <em>Reset</em> restores defaults (everything unblocked); switching modes can keep the current rules
             or restore defaults, and asks which.</p>
           <p>System, MsMpEng (Defender) and Kraxwire itself cannot be blocked; the switch is disabled with the reason.</p>
+          <p>Right-click an app (or use its detail pane) for two more actions:</p>
+          <ul class="checklist">
+            <li><strong>Delete from firewall…</strong> removes the app's rules and filters and takes it off the list.
+              Its usage history stays. If it connects again it comes back as a new app — in Ask to Connect it is
+              asked about again. (<code>kraxctl delete-app &lt;path&gt;</code> does the same.)</li>
+            <li><strong>Analyse on VirusTotal</strong> hashes the program (SHA-256) and looks it up with your own API
+              key (Settings → VirusTotal; the key is stored encrypted with Windows DPAPI for your user). You get the
+              malicious / suspicious / harmless / undetected counts, the date of the last analysis and a link to the
+              report. If VirusTotal has never seen the file you can upload it (files over 32 MB go through an upload
+              URL). The free API allows 4 lookups a minute; a bad key or the rate limit is reported as such.</li>
+          </ul>
+          <p>Settings → Firewall protection has two switches:</p>
+          <ul class="checklist">
+            <li><strong>Allow all local connections</strong> (off by default) — traffic to this PC and to local
+              networks is never prompted or blocked, in every mode and even for blocked apps: 127/8, 10/8,
+              172.16/12, 192.168/16, 169.254/16, multicast 224/4, broadcast 255.255.255.255, and ::1, fe80::/10,
+              fc00::/7, ff00::/8.</li>
+            <li><strong>Block connections at startup until Kraxwire is ready</strong> (off by default; needs Start
+              with Windows) — see <a href="#startup-gate">the startup gate</a>. While Windows starts, and while the
+              service is stopped, only essential traffic gets through; if the service cannot start, only that
+              essential traffic works until it does.</li>
+          </ul>
+
+          <h2 id="how-it-works">How the firewall works</h2>
+          <p>Kraxwire has no kernel driver. It is a Windows service (<code>KraxwireSvc</code>, LocalSystem) that uses
+            three documented user-mode interfaces, and an app that talks to the service over a named pipe.</p>
+          <h3>Monitoring: ETW and IP Helper</h3>
+          <ul class="checklist">
+            <li>One real-time ETW session reads <code>Microsoft-Windows-Kernel-Network</code> (bytes sent and
+              received per TCP/UDP flow and process), <code>Microsoft-Windows-Kernel-Process</code> (process starts
+              and exits) and <code>Microsoft-Windows-DNS-Client</code> (which names resolved to which addresses, so
+              hosts get names).</li>
+            <li>IP Helper gives the open connections (<code>GetExtendedTcpTable</code> /
+              <code>GetExtendedUdpTable</code>), adapter totals (<code>GetIfTable2</code>) and the change
+              notifications behind several alerts. Internet loss and return come from the Network List Manager
+              (Windows' own connectivity check); a change must hold 10 seconds before Kraxwire tells you, and the
+              "restored" toast says how long the outage lasted.</li>
+          </ul>
+          <h3>Blocking: the WFP user-mode API</h3>
+          <p>The Windows Filtering Platform decides every connection in the kernel; programs only add filters to it.
+            Kraxwire installs one provider (<code>{3F067226-EB38-445C-B77B-865AAA5347D7}</code>) and one sublayer
+            (<code>{4EE69159-2C21-4FAB-B156-307EA01E02E0}</code>, weight 0x7000), and its filters live on the ALE
+            layers: <code>ALE_AUTH_CONNECT</code> (outgoing) and <code>ALE_AUTH_RECV_ACCEPT</code> (incoming), IPv4
+            and IPv6. ALE filters decide once per connection (or per first packet of a UDP flow), not per packet.</p>
+          <p>Every filter is <em>persistent</em>: WFP keeps it across reboots and enforces it from the moment the Base
+            Filtering Engine (BFE) starts, whether or not the Kraxwire service is running. The service derives the
+            complete filter set from its rules database and makes WFP match it exactly; filter keys are fixed UUIDs
+            computed from the rule, so this is idempotent and a crash cannot leave stale filters behind.</p>
+          <p>Apps are matched by WFP's app id — the program's NT path, from <code>FwpmGetAppIdFromFileName0</code>
+            (or built from the drive's device path when the file is missing, so a block stays in force while an app
+            is being updated). System (PID 4) is matched by its literal app id <code>System</code>. Inside the
+            Kraxwire sublayer the highest weight decides:</p>
+          <table>
+            <thead><tr><th>Weight</th><th>Filter</th><th>When</th></tr></thead>
+            <tbody>
+              <tr><td>15</td><td>Permit loopback; permit local networks</td><td>Always; local only with Allow all local connections</td></tr>
+              <tr><td>14</td><td>Permit essentials, System and Kraxwire's own programs</td><td>Always (System: in Ask to Connect and Block All)</td></tr>
+              <tr><td>13</td><td>Block everything</td><td>Block All</td></tr>
+              <tr><td>10</td><td>Block an app (per direction)</td><td>Click to Block, Ask to Connect</td></tr>
+              <tr><td>9</td><td>Permit an app</td><td>Ask to Connect</td></tr>
+              <tr><td>1</td><td>Block everything else (the Ask catch-all)</td><td>Ask to Connect</td></tr>
+            </tbody>
+          </table>
+          <h3>How Ask to Connect works</h3>
+          <p>In Ask to Connect the weight-1 catch-all blocks every connection that no higher filter permits. The
+            service turns on WFP's net-event collection and subscribes to drop events; when a drop comes from its own
+            catch-all it maps the event's app id and remote address to an app, queues a prompt (repeated attempts fold
+            into one request) and shows the Ask popup. Your answer becomes a rule — a permit (weight 9) or a block
+            (weight 10) — and the filters are updated at once. Without "Remember" the answer is temporary and ends when
+            the app exits; Ask later hides the prompt for ten minutes.</p>
+          <h3>Why no kernel driver</h3>
+          <p>Measuring traffic and deciding connections per app is exactly what ETW and WFP's ALE layers offer to
+            user-mode programs. A callout driver would only be needed to hold a connection open while you decide, or to
+            look inside packets — neither of which Kraxwire does. No driver means nothing to sign or load into the
+            kernel, nothing that can blue-screen the PC, and an uninstall that is just "delete the filters".</p>
+          <h3 id="startup-gate">The startup gate</h3>
+          <p>Persistent filters cover the time between BFE start and the service start, but with whatever rules were
+            last saved. The optional startup gate goes further: while it is on, the service adds a second set of
+            filters to its sublayer — permits for loopback, DNS (remote port 53), DHCP and DHCPv6 (UDP to port 67 or
+            547) and local networks if allowed (weight 14), and a block for everything else (weight 13, above every
+            app permit). A copy without app conditions is added as <em>boot-time</em> filters
+            (<code>FWPM_FILTER_FLAG_BOOTTIME</code>), which Windows enforces from TCP/IP start until BFE starts (they do
+            nothing while BFE runs); the persistent copy also permits the essentials, System and Kraxwire itself.
+            The service installs the persistent copy when it stops or the PC shuts down and removes it as soon as it
+            has re-applied the rules at start. Turning the setting off or uninstalling removes both copies.</p>
+          <h3>Limitations</h3>
+          <ul class="caveats">
+            <li><strong>The first attempt of an unknown app is dropped.</strong> WFP decides immediately, so in Ask to
+              Connect the connection that triggers the prompt is blocked; the app has to try again after you allow it
+              (most do; some show an error first).</li>
+            <li><strong>Prompts arrive a moment late.</strong> Drop events are delivered asynchronously, so the popup
+              appears shortly after the attempt, not during it.</li>
+            <li><strong>System is always allowed.</strong> Kernel traffic (PID 4: SMB, NetBIOS and drivers) cannot be
+              blocked and never prompts, in every mode.</li>
+            <li><strong>Before the service runs.</strong> Persistent filters apply from BFE start with the last saved
+              rules; the time before BFE is only covered by the startup gate's boot-time filters. If the service
+              crashes instead of stopping, the gate's persistent copy is not added for the next start.</li>
+            <li><strong>Attribution is per program file.</strong> All services inside <code>svchost.exe</code> share
+              one app id (so svchost is an essential by default); traffic sent through a proxy or another program is
+              attributed to that program; kernel-mode traffic (drivers, some VPN and virtualisation stacks) shows up
+              as System.</li>
+            <li><strong>No packet inspection.</strong> Rules are per app and direction. There are no per-domain,
+              per-port or per-address rules, and Kraxwire never looks at packet contents.</li>
+            <li><strong>Other firewalls.</strong> Windows Firewall and other WFP-based products keep their own
+              sublayers. WFP evaluates every sublayer and a block in any of them wins, so a connection Kraxwire allows
+              can still be blocked by Windows Firewall, and Kraxwire's blocks hold whatever Windows Firewall allows.</li>
+          </ul>
 
           <h2 id="tray">Tray and shortcuts</h2>
           <p>Close the window and Kraxwire keeps running in the tray. The icon shows the state (normal, Block All,
@@ -108,6 +219,10 @@ kraxctl recording pause      # pause recording (GlassWire's Incognito)</code></p
             downloads the setup into <code>%ProgramData%\Kraxwire\updates</code>, checks its size and SHA-256 against
             the manifest, runs it silently and checks that the service is running the new version. Any failure leaves the
             installed version as it was. The log is <code>%ProgramData%\Kraxwire\logs\update.log</code>.</p>
+          <p>In the app, <strong>Settings → Updates → Check for updates</strong> asks the same server (the one in the
+            updater's configuration, else kraxwire.kruxsys.com) and shows “Up to date” or “Update available” with an
+            <strong>Install</strong> button that starts <code>kraxwire-update.exe</code> as administrator. Kraxwire never
+            blocks or prompts its own programs, in any mode.</p>
           <pre><code>kraxwire-update.exe --check          # installed and available version; exit 10 = update available
 kraxwire-update.exe                  # update when a newer version is published (elevated prompt)
 kraxwire-update.exe --channel beta   # include beta releases
