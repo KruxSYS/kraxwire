@@ -300,50 +300,55 @@ impl UsageView {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for e in &u.entries {
-                    crate::views::list_row(ui, ui.id().with(("usage-row", &e.key)), false, |ui| {
-                        crate::views::cell(ui, name_w, Align::Min, |ui| {
-                            if q.group == UsageGroup::App {
-                                theme::app_chip(ui, &e.key, 20.0);
-                                ui.add(
-                                    egui::Label::new(theme::app_name(&e.key))
-                                        .truncate()
-                                        .show_tooltip_when_elided(false),
-                                )
-                                .on_hover_text(&e.key);
-                            } else {
-                                let label = e.label.clone().unwrap_or_else(|| e.key.clone());
-                                let hover = if label != e.key {
-                                    format!("{label}\n{}", e.key)
+                    crate::views::list_row(
+                        ui,
+                        ui.scope_id().with(("usage-row", &e.key)),
+                        false,
+                        |ui| {
+                            crate::views::cell(ui, name_w, Align::Min, |ui| {
+                                if q.group == UsageGroup::App {
+                                    theme::app_chip(ui, &e.key, 20.0);
+                                    ui.add(
+                                        egui::Label::new(theme::app_name(&e.key))
+                                            .truncate()
+                                            .show_tooltip_when_elided(false),
+                                    )
+                                    .on_hover_text(&e.key);
                                 } else {
-                                    label.clone()
-                                };
-                                ui.add(
-                                    egui::Label::new(&label)
-                                        .truncate()
-                                        .show_tooltip_when_elided(false),
-                                )
-                                .on_hover_text(hover);
+                                    let label = e.label.clone().unwrap_or_else(|| e.key.clone());
+                                    let hover = if label != e.key {
+                                        format!("{label}\n{}", e.key)
+                                    } else {
+                                        label.clone()
+                                    };
+                                    ui.add(
+                                        egui::Label::new(&label)
+                                            .truncate()
+                                            .show_tooltip_when_elided(false),
+                                    )
+                                    .on_hover_text(hover);
+                                }
+                            });
+                            if bar_w > 40.0 {
+                                crate::views::cell(ui, bar_w, Align::Min, |ui| {
+                                    in_out_bar(ui, bar_w - 8.0, e.bytes_in, e.bytes_out, max);
+                                });
                             }
-                        });
-                        if bar_w > 40.0 {
-                            crate::views::cell(ui, bar_w, Align::Min, |ui| {
-                                in_out_bar(ui, bar_w - 8.0, e.bytes_in, e.bytes_out, max);
-                            });
-                        }
-                        for (v, c) in [
-                            (e.bytes_in, theme::INCOMING),
-                            (e.bytes_out, theme::OUTGOING),
-                            (e.bytes_in + e.bytes_out, theme::TEXT),
-                        ] {
-                            crate::views::cell(ui, num_w, Align::Max, |ui| {
-                                ui.label(
-                                    RichText::new(theme::bytes(v))
-                                        .font(theme::mono(12.5))
-                                        .color(c),
-                                );
-                            });
-                        }
-                    });
+                            for (v, c) in [
+                                (e.bytes_in, theme::INCOMING),
+                                (e.bytes_out, theme::OUTGOING),
+                                (e.bytes_in + e.bytes_out, theme::TEXT),
+                            ] {
+                                crate::views::cell(ui, num_w, Align::Max, |ui| {
+                                    ui.label(
+                                        RichText::new(theme::bytes(v))
+                                            .font(theme::mono(12.5))
+                                            .color(c),
+                                    );
+                                });
+                            }
+                        },
+                    );
                 }
             });
     }

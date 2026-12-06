@@ -99,17 +99,26 @@ pub enum TrayState {
 
 /// Generated from `assets/brand/*.svg` by `scripts/brand/make-icons.sh` (raw RGBA).
 const WINDOW_64: &[u8] = include_bytes!("../assets/brand/rgba/window-64.rgba");
+// The tray icon bytes are only used by the Windows tray (tray.rs `mod imp`); the test below
+// still exercises them everywhere, so the data stays compiled on every platform.
+#[cfg_attr(not(windows), allow(dead_code))]
 const TRAY_NORMAL: &[u8] = include_bytes!("../assets/brand/rgba/tray-normal-32.rgba");
+#[cfg_attr(not(windows), allow(dead_code))]
 const TRAY_UNREAD: &[u8] = include_bytes!("../assets/brand/rgba/tray-unread-32.rgba");
+#[cfg_attr(not(windows), allow(dead_code))]
 const TRAY_OFF: &[u8] = include_bytes!("../assets/brand/rgba/tray-off-32.rgba");
+#[cfg_attr(not(windows), allow(dead_code))]
 const TRAY_BLOCKALL: &[u8] = include_bytes!("../assets/brand/rgba/tray-blockall-32.rgba");
+#[cfg_attr(not(windows), allow(dead_code))]
 const TRAY_PAUSED: &[u8] = include_bytes!("../assets/brand/rgba/tray-paused-32.rgba");
 
 /// Tray icon size in pixels. The pixel-aligned small mark rendered at 32 scales down to a sharp
 /// 16 px at 100 % DPI.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const TRAY_SIZE: u32 = 32;
 
 /// Tray icon for a state, RGBA [`TRAY_SIZE`]².
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn tray_icon_rgba(state: TrayState) -> Vec<u8> {
     match state {
         TrayState::Normal => TRAY_NORMAL,

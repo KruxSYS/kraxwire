@@ -150,7 +150,6 @@ pub fn section_title(ui: &mut egui::Ui, idx: &str, title: &str) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Ok,
-    Accent,
     Warn,
     Danger,
     Muted,
@@ -160,7 +159,6 @@ impl Tone {
     pub fn color(self) -> Color32 {
         match self {
             Tone::Ok => theme::OK,
-            Tone::Accent => theme::ACCENT,
             Tone::Warn => theme::WARN,
             Tone::Danger => theme::DANGER,
             Tone::Muted => theme::TEXT_DIM,
@@ -169,7 +167,6 @@ impl Tone {
     pub fn dim(self) -> Color32 {
         match self {
             Tone::Ok => theme::OK_DIM,
-            Tone::Accent => theme::ACCENT_DIM,
             Tone::Warn => theme::WARN_DIM,
             Tone::Danger => theme::DANGER_DIM,
             Tone::Muted => theme::CONTROL,
@@ -251,11 +248,6 @@ pub fn badge_button(ui: &mut egui::Ui, text: &str, tone: Tone) -> egui::Response
 pub fn led(ui: &mut egui::Ui, c: Color32) {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
     ui.painter().circle_filled(r.center(), 4.0, c);
-}
-
-/// Old name of [`led`].
-pub fn dot(ui: &mut egui::Ui, c: Color32) {
-    led(ui, c);
 }
 
 /// The one on/off control: a square switch with an optional label to its right. The whole
@@ -407,16 +399,6 @@ pub fn list_row(
         );
     }
     resp
-}
-
-/// A label that never grows past the space it is given: ellipsized, full text on hover.
-pub fn truncated(ui: &mut egui::Ui, text: RichText, full: &str) -> egui::Response {
-    ui.add(
-        egui::Label::new(text)
-            .truncate()
-            .show_tooltip_when_elided(false),
-    )
-    .on_hover_text(full)
 }
 
 /// Fixed-width cell inside a row (columns that line up across rows).

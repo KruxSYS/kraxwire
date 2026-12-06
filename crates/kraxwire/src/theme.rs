@@ -22,8 +22,6 @@ pub const BG: Color32 = Color32::from_rgb(0x0c, 0x10, 0x16);
 pub const PANEL: Color32 = Color32::from_rgb(0x11, 0x16, 0x20);
 /// Resting fill of controls; hovered list rows (site `--line`).
 pub const CONTROL: Color32 = Color32::from_rgb(0x1a, 0x21, 0x2c);
-/// Old name of [`CONTROL`].
-pub const PANEL_HI: Color32 = CONTROL;
 /// Selected rows and the active tab: cyan at 10 % over [`BG`]. Always with a cyan bar.
 pub const SELECTED: Color32 = Color32::from_rgb(0x0e, 0x24, 0x2c);
 
@@ -48,8 +46,6 @@ pub const TEXT_DIM: Color32 = Color32::from_rgb(0x8e, 0x9b, 0xb0);
 /// Never a traffic or status colour.
 pub const ACCENT: Color32 = Color32::from_rgb(0x22, 0xd3, 0xee);
 pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x67, 0xe8, 0xf9);
-/// Faint cyan fill (site `--signal-dim` over [`BG`]); carries [`TEXT`] or [`ACCENT`].
-pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x0f, 0x2b, 0x34);
 /// Text and glyphs on cyan fills.
 pub const ON_ACCENT: Color32 = Color32::from_rgb(0x03, 0x10, 0x14);
 
@@ -74,10 +70,6 @@ pub const WARN_BG: Color32 = Color32::from_rgb(0x2b, 0x1d, 0x10);
 pub const OK_DIM: Color32 = Color32::from_rgb(0x1a, 0x2d, 0x28);
 pub const DANGER_DIM: Color32 = Color32::from_rgb(0x2e, 0x21, 0x25);
 pub const WARN_DIM: Color32 = Color32::from_rgb(0x2e, 0x23, 0x1e);
-/// Tile of the Block All tray icon and danger-tinted surfaces.
-pub const DANGER_TILE: Color32 = Color32::from_rgb(0x2a, 0x0f, 0x12);
-/// Fully transparent (for invisible hit areas).
-pub const NONE: Color32 = Color32::TRANSPARENT;
 
 /// Per-app colours for letter chips (apps without an icon). None of them is the accent.
 pub const SERIES: [Color32; 12] = [
@@ -125,18 +117,6 @@ pub fn mono(size: f32) -> FontId {
 /// Cascadia Mono SemiBold.
 pub fn mono_strong(size: f32) -> FontId {
     FontId::new(size, mono_strong_family())
-}
-/// Headings (Inter SemiBold).
-pub fn heading(size: f32) -> FontId {
-    semibold(size)
-}
-/// Numbers in lists and the tab labels (Cascadia Mono SemiBold).
-pub fn condensed(size: f32) -> FontId {
-    mono_strong(size)
-}
-/// Emphasised body text (Inter SemiBold).
-pub fn medium(size: f32) -> FontId {
-    semibold(size)
 }
 
 /// A technical label in the site's style: mono, upper case, tracked, muted.

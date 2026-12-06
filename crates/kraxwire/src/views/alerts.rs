@@ -271,71 +271,78 @@ impl AlertsView {
     fn row(&mut self, ui: &mut egui::Ui, a: &Alert) -> bool {
         let selected = self.selected == Some(a.id);
         let scroll = selected && self.scroll_to_selected;
-        let resp = crate::views::list_row(ui, ui.id().with(("alert-row", a.id)), selected, |ui| {
-            // unread: cyan LED and a SemiBold title (not colour alone)
-            if !a.read {
-                crate::views::led(ui, theme::ACCENT);
-            } else {
-                // same width as the LED, so read and unread rows line up
-                ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-            }
-            icon(ui, a.kind, 26.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let when = if group_of(a.ts, now_s()) == "Older" {
-                    theme::date_time(a.ts)
+        let resp = crate::views::list_row(
+            ui,
+            ui.scope_id().with(("alert-row", a.id)),
+            selected,
+            |ui| {
+                // unread: cyan LED and a SemiBold title (not colour alone)
+                if !a.read {
+                    crate::views::led(ui, theme::ACCENT);
                 } else {
-                    theme::hm(a.ts)
-                };
-                ui.label(
-                    RichText::new(when)
-                        .font(theme::mono(11.5))
-                        .color(theme::TEXT_DIM),
-                );
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        let title = RichText::new(&a.title).font(if a.read {
-                            egui::FontId::proportional(14.0)
-                        } else {
-                            theme::semibold(14.0)
-                        });
-                        let mut head = a.title.clone();
-                        if let Some(app) = &a.app {
-                            head.push_str(" \u{00b7} ");
-                            head.push_str(&theme::app_name(app));
-                        }
-                        ui.horizontal(|ui| {
+                    // same width as the LED, so read and unread rows line up
+                    ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                }
+                icon(ui, a.kind, 26.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let when = if group_of(a.ts, now_s()) == "Older" {
+                        theme::date_time(a.ts)
+                    } else {
+                        theme::hm(a.ts)
+                    };
+                    ui.label(
+                        RichText::new(when)
+                            .font(theme::mono(11.5))
+                            .color(theme::TEXT_DIM),
+                    );
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            let title = RichText::new(&a.title).font(if a.read {
+                                egui::FontId::proportional(14.0)
+                            } else {
+                                theme::semibold(14.0)
+                            });
+                            let mut head = a.title.clone();
+                            if let Some(app) = &a.app {
+                                head.push_str(" \u{00b7} ");
+                                head.push_str(&theme::app_name(app));
+                            }
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(if a.read {
+                                        title.color(theme::TEXT_SOFT)
+                                    } else {
+                                        title
+                                    })
+                                    .truncate()
+                                    .show_tooltip_when_elided(false),
+                                )
+                                .on_hover_text(&head);
+                                if let Some(app) = &a.app {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(theme::app_name(app))
+                                                .font(theme::mono(11.5))
+                                                .color(theme::TEXT_DIM),
+                                        )
+                                        .truncate(),
+                                    );
+                                }
+                            });
                             ui.add(
-                                egui::Label::new(if a.read {
-                                    title.color(theme::TEXT_SOFT)
-                                } else {
-                                    title
-                                })
+                                egui::Label::new(
+                                    RichText::new(&a.body).small().color(theme::TEXT_DIM),
+                                )
                                 .truncate()
                                 .show_tooltip_when_elided(false),
                             )
-                            .on_hover_text(&head);
-                            if let Some(app) = &a.app {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(theme::app_name(app))
-                                            .font(theme::mono(11.5))
-                                            .color(theme::TEXT_DIM),
-                                    )
-                                    .truncate(),
-                                );
-                            }
+                            .on_hover_text(&a.body);
                         });
-                        ui.add(
-                            egui::Label::new(RichText::new(&a.body).small().color(theme::TEXT_DIM))
-                                .truncate()
-                                .show_tooltip_when_elided(false),
-                        )
-                        .on_hover_text(&a.body);
                     });
                 });
-            });
-        });
+            },
+        );
         if scroll {
             resp.scroll_to_me(Some(Align::Center));
             self.scroll_to_selected = false;

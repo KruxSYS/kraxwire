@@ -413,7 +413,7 @@ impl FirewallView {
                             let mut action: Option<(RuleAction, RuleAction)> = None;
                             let resp = crate::views::list_row(
                                 ui,
-                                ui.id().with(("fw-row", k)),
+                                ui.scope_id().with(("fw-row", k)),
                                 sel,
                                 |ui| {
                                     crate::views::cell(ui, CHIP_W, Align::Min, |ui| {
@@ -600,7 +600,7 @@ impl FirewallView {
             r.app, r.remote, r.attempts
         );
         let mut decision = None;
-        crate::views::list_row(ui, ui.id().with(("ask-row", r.id)), false, |ui| {
+        crate::views::list_row(ui, ui.scope_id().with(("ask-row", r.id)), false, |ui| {
             theme::app_chip(ui, &r.app, 26.0);
             let room = (ui.available_width() - 260.0).max(120.0);
             crate::views::cell(ui, room, Align::Min, |ui| {

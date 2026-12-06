@@ -228,7 +228,7 @@ impl GraphView {
         total: u64,
         on: bool,
     ) -> bool {
-        let id = ui.id().with(("graph-filter-row", label, chip));
+        let id = ui.scope_id().with(("graph-filter-row", label, chip));
         crate::views::list_row(ui, id, on, |ui| {
             // The byte count first (right-aligned), so a long name is ellipsized before it
             // instead of being drawn underneath it.
