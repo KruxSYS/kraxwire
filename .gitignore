@@ -16,5 +16,7 @@ node_modules/
 *.ilk
 __pycache__/
 *.pyc
+# Service files (kept out of git where they are build inputs/outputs, not sources)
+.env
 # Tool caches
 .serena/
