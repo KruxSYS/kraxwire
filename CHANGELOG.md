@@ -2,6 +2,21 @@
 
 All notable changes to Kraxwire. The format follows Keep a Changelog; versions are semantic.
 
+## [1.1.1] - 2026-12-06
+
+System process no longer prompted in Ask to Connect.
+
+### Fixed
+
+- **No prompt for System in Ask to Connect.** System (PID 4: file sharing, NetBIOS, other kernel
+  traffic) asked for permission on every connection, and answering did not help. Its permit was
+  never installed in WFP; it now is, matched by the app id WFP reports for System.
+- **System is always allowed** in Ask to Connect and Block All, even if it was removed from the
+  essentials list. Drops for System, an essential app or Kraxwire itself never raise a prompt or
+  an Ask alert.
+- **Stale `system` rules are removed** when the service starts (left over from answering a System
+  prompt in 1.1.0); other rules, history and settings are untouched.
+
 ## [1.1.0] - 2026-12-06
 
 One installer exe, one updater exe, and a homepage that holds together at every width.
