@@ -7,7 +7,9 @@ extracted from the GlassWire binary and GUI memory dump:
   * its SVG icons (`svg/*.svg`, `$(key)` placeholders filled from the skin),
   * the UI strings of each page (`analysis/qm/de_de.tsv`, source column),
   * the page structure documented in analysis.md §7 and §11.
-It is labelled as such on every board. The right panel is the Kraxwire demo screenshot.
+It is labelled as such on every board. The right panel is Kraxwire on the Windows 11 VM (release
+build, `screenshots/final/` and `screenshots/m12/`), except the mode-switcher board, whose keep-rules
+dialog was only captured in the Linux demo (M9).
 
 Usage (needs Pillow and cairosvg, e.g. /work/kraxwire-tools/venv):
   python make_compare.py <analysis dir> <screenshots dir> <fonts dir> <out dir>
@@ -197,7 +199,7 @@ p.paste(icon("064", 16), 120, 335)
 p.text((140, 336), "Outgoing", "b")
 p.text((240, 336), "App list with current rates below the graph", "s", DIM)
 p.strings("GraphPage strings", qm("GraphPage")[:40], 362)
-board("graph", p, "m9/graph.png", "Graph (demo backend, M9)")
+board("graph", p, "final/graph.png", "Graph, Windows 11 VM (curl 100 MB)", crop=(0, 0, 1280, 745))
 
 # ---- usage
 p = Panel("GRAPH")
@@ -216,7 +218,7 @@ for i, f in enumerate([1.0, 0.62, 0.4, 0.27, 0.2, 0.12, 0.08]):
     p.box([220 + 300 * f, y + 5, 220 + 300 * f + 30 * f, y + 13], fill=OUT_LINE, r=2)
 p.text((12, 340), "Export as CSV   Data Plan", "c", DIM)
 p.strings("UsagePage strings", qm("UsagePage"), 362)
-board("usage", p, "m9/usage.png", "Usage (demo backend, M9)")
+board("usage", p, "final/u2-usage-hosts-named.png", "Usage by host, Windows 11 VM", crop=(0, 0, 1280, 745))
 
 # ---- alerts
 p = Panel("ALERTS")
@@ -236,7 +238,7 @@ for i, (ic, t, b) in enumerate(rows):
     p.text((58, y + 5), t, "m")
     p.text((58, y + 22), b, "s", DIM)
 p.strings("AlertsPage strings", qm("AlertsPage")[:45], 340)
-board("alerts", p, "m9/alerts.png", "Alerts (demo backend, M9)")
+board("alerts", p, "final/alerts-long-path-vm-fixed.png", "Alerts, Windows 11 VM", crop=(0, 0, 1280, 745))
 
 # ---- firewall
 p = Panel("FIREWALL")
@@ -253,7 +255,7 @@ for i, (n, pub, blocked) in enumerate([("chrome.exe", "Google LLC", False), ("st
     p.paste(icon("074" if blocked else "130", 24), W - 60, y + 6)
 p.text((W - 230, 324), "flame = click to block", "s", DIM)
 p.strings("FirewallPage strings", [x for x in qm("FirewallPage") if len(x) < 60][:36], 340)
-board("firewall", p, "m11/firewall-1140.png", "Firewall with detail pane (demo backend, M11)")
+board("firewall", p, "final/firewall-click-to-block-blocked.png", "Firewall, Click to Block, Windows 11 VM", crop=(0, 0, 1280, 745))
 
 # ---- ask to connect prompt
 p = Panel("FIREWALL")
@@ -272,7 +274,7 @@ p.text((326, 222), "Block", "m")
 p.paste(icon("436", 20), 166, 262)
 p.text((192, 264), "Block new unknown connections with \"Ask to connect\" mode.", "s", DIM)
 p.strings("TrayPopups strings", qm("TrayPopups"), 352)
-board("ask-prompt", p, "m10/ask-popup-stacked.png", "Ask-to-connect popup, 2 stacked requests (M10)")
+board("ask-prompt", p, "final/ask-popup-hostname.png", "Ask-to-connect popup (post-M12 layout), Windows 11 VM", crop=(830, 405, 1275, 750))
 
 # ---- mode switcher
 p = Panel("FIREWALL")
@@ -287,4 +289,39 @@ p.box([166, 206, 594, 242], fill=BTN, r=4)
 p.text((176, 216), "Use current firewall rules. All currently blocked apps will stay blocked.", "s")
 p.text((166, 256), "Tray: Firewall On / Off, Snooze, Show/Hide GlassWire", "s", DIM)
 p.strings("TrayMenu strings", qm("TrayMenu"), 340)
-board("mode-switcher", p, "m9/firewall-mode-dialog.png", "Mode switcher + keep-rules dialog (M9)", crop=(0, 0, 1280, 520))
+board("mode-switcher", p, "m9/firewall-mode-dialog.png", "Mode switcher + keep-rules dialog (Linux demo, M9)", crop=(0, 0, 1280, 520))
+
+
+# ---- settings (GlassWire's SettingsDialog: section list on the left, the General page on the right)
+p = Panel("SETTINGS")
+p.text((12, 56), "Settings", "h2")
+p.box([12, 88, 182, 352], fill=(0, 0, 0, 60))
+for i, sec in enumerate(["General", "Appearance", "Data Plan", "Network", "Security",
+                         "Remote Access", "Network Scanner", "VirusTotal", "Mini Viewer", "Account"]):
+    y = 96 + i * 25
+    if i == 0:
+        p.box([16, y - 3, 178, y + 18], fill=ON, r=3)
+    p.text((24, y), sec, "c", (20, 20, 20, 255) if i == 0 else TXT)
+
+
+def check(x, y, label, on=True):
+    p.box([x, y + 2, x + 12, y + 14], fill=ON if on else BTN, r=2)
+    p.text((x + 20, y), label, "b")
+
+
+check(200, 92, "Run on startup")
+check(200, 116, "Enable tray notifications")
+p.text((200, 142), "Bandwidth Speed Units:", "b")
+p.segmented(380, 140, ["Bytes per second", "Bits per second"], 0)
+check(200, 168, "Look up DNS names for hosts (nslookup)")
+check(200, 192, "Show connected ports on the Firewall tab", on=False)
+check(200, 216, "Use system time format")
+check(200, 240, "Enable automatic version upgrades")
+p.text((200, 268), "Language:", "b")
+p.box([290, 266, 420, 284], fill=BTN, r=3)
+p.text((298, 268), "English", "c")
+p.text((200, 296), "Clear History:", "b")
+p.segmented(310, 294, ["Keep last day", "Keep last week"], 0)
+p.text((200, 326), "Text size:   Graph Theme:   Use GPU acceleration (experimental)", "c", DIM)
+p.strings("SettingsDialog strings", [s for s in qm("SettingsDialog") if not re.match(r"^\d+(st|nd|rd|th)$", s)][:46], 362)
+board("settings", p, "m12/settings.png", "Settings, Windows 11 VM", crop=(0, 0, 1280, 745))
