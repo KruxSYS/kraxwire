@@ -125,6 +125,18 @@ scripts/publish-release.sh 1.2.0 --live          # x64-setup → setup.exe, x64 
 scripts/staging-battery.sh <live-url> 1.2.0 1.1.1 1.1.0 1.0.0
 ```
 
+### 1.2.0 verification status
+
+- **Not tested: a reboot with the startup gate on.** The boot-time (`FWPM_FILTER_FLAG_BOOTTIME`)
+  filters were accepted under the Kraxwire provider and sublayer on the VM, but the pre-BFE window
+  itself is unproven.
+- **Not tested: a real internet outage.** The "Internet connection lost / restored" alerts are
+  covered by unit tests only.
+- **Not tested: the UAC consent prompt for `kraxwire.exe`.** UAC is off on the VM (EnableLUA=0).
+- **Operator actions:** push `main` and the `v1.2.0` tag; decide whether the repository should be
+  public (the README screenshots and the site's GitHub link need it); test "Analyse on VirusTotal"
+  with a real API key.
+
 Staging a release first: `service_stage`, then `docker volume ls` for the stage volume
 (`stage-kraxwire_kraxwire-releases`), `scripts/publish-release.sh <ver> --volume <that volume>` and
 `scripts/staging-battery.sh http://dind:<port> <ver> <older...>`.
