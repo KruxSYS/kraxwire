@@ -12,7 +12,7 @@ Each page starts with comment lines that fill the layout:
     <!-- path: /download -->           (canonical path; default /<name>)
     <!-- scripts: download.js -->      (optional, space separated, from /assets/js/)
     <!-- build: 2026-12-06 -->         (footer BUILD line; default: today)
-    <!-- rev: 252b7b7 -->              (footer REV line; default: from GIT_REV, then "local")
+    <!-- rev: 252b7b7 -->              (footer REV line; default: KRAXWIRE_REV, then "v<version>")
 Run by the site image build (site/Dockerfile); standard library only.
 """
 import hashlib
@@ -65,18 +65,38 @@ def write_json(path, data):
     os.replace(tmp, path)
 
 
+def release_info(release_dir):
+    """(version, date) of the release the site is built from: the repo's VERSION file and that
+    version's CHANGELOG date ("## [x.y.z] - YYYY-MM-DD"). Without a release dir (a bare local
+    render) it is ("0.0.0", today)."""
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    if not release_dir:
+        return "0.0.0", today
+    version = open(os.path.join(release_dir, "VERSION"), encoding="utf-8").read().strip()
+    if not re.match(r"^\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]+)?$", version):
+        raise SystemExit(f"render.py: VERSION is not a semantic version: {version!r}")
+    date = today
+    changelog = os.path.join(release_dir, "CHANGELOG.md")
+    if os.path.exists(changelog):
+        m = re.search(r"^## \[" + re.escape(version) + r"\] - (\d{4}-\d{2}-\d{2})\s*$",
+                      open(changelog, encoding="utf-8").read(), re.M)
+        if m:
+            date = m.group(1)
+    return version, date
+
+
 def render(pages, out, version):
     if version == "auto":
         version = content_hash(out)
     stamp_assets(out, version)
-    build = os.environ.get("BUILD_DATE") or time.strftime("%Y-%m-%d", time.gmtime())
+    release_version, build = release_info(os.environ.get("KRAXWIRE_RELEASE_DIR", ""))
     # An empty build arg is a set-but-empty value, not a missing one: ARGs without a default pass ""
     # (a build with no args), so `or` — not `.get(k, default)` — is what falls back.
-    rev = os.environ.get("GIT_REV") or "local"
+    rev = os.environ.get("KRAXWIRE_REV") or f"v{release_version}"
     # version.json: the version, build line and revision the image was stamped with.
     write_json(os.path.join(out, "version.json"), {
         "name": "kraxwire",
-        "version": os.environ.get("KRAXWIRE_VERSION", "0.0.0"),
+        "version": release_version,
         "build": build,
         "rev": rev,
         "asset_stamp": version,

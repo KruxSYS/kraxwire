@@ -36,7 +36,8 @@ curl -fsS "$BASE/version.json" > "$TMP/version.json"
 check "version.json version $VER" "python3 -c 'import json,sys; sys.exit(json.load(open(\"$TMP/version.json\"))[\"version\"] != \"$VER\")'"
 echo "      version.json: $(tr -d '\n' < "$TMP/version.json")"
 curl -fsS "$BASE/" > "$TMP/index.html"
-check "footer BUILD/REV stamped" 'grep -q "data-build>[0-9]" "$TMP/index.html" && grep -qE "data-rev>[0-9a-f]{7}" "$TMP/index.html"'
+# REV is the git revision (install.sh) or v<version> (a plain compose build, e.g. ai-pipe's deploy).
+check "footer BUILD/REV stamped" 'grep -q "data-build>[0-9]" "$TMP/index.html" && grep -qE "data-rev>([0-9a-f]{7}|v$VER)<" "$TMP/index.html"'
 
 manifest() { curl -s -o "$TMP/m.json" -w '%{http_code}' "$BASE/api/v1/version?$1"; }
 code=$(manifest "channel=stable&arch=x64-setup")

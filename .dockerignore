@@ -1,0 +1,4 @@
+# Named build context "release" (compose.yaml additional_contexts): only the release metadata.
+*
+!VERSION
+!CHANGELOG.md

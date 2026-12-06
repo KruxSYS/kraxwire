@@ -23,7 +23,6 @@ export COMPOSE_PROJECT_NAME=$PROJECT_NAME
 
 [ -f VERSION ] || { echo "install.sh: run from the src/ root (no VERSION file)" >&2; exit 1; }
 VERSION=$(tr -d '[:space:]' < VERSION)
-BUILD_DATE=$(date -u +%F)
 GIT_REV=$(git rev-parse --short HEAD 2>/dev/null || echo local)
 
 # --- .env: only the keys this stack owns -------------------------------------------------------
@@ -48,7 +47,7 @@ docker volume inspect "$VOL" >/dev/null 2>&1 || { docker volume create "$VOL" >/
 
 # --- build the image (via compose, so the args land in the image) --------------------------------
 echo "== building kraxwire-site:local (version $VERSION, rev $GIT_REV)"
-export KRAXWIRE_VERSION=$VERSION BUILD_DATE=$BUILD_DATE GIT_REV=$GIT_REV
+export KRAXWIRE_REV=$GIT_REV
 
 # --- bring the stack up -------------------------------------------------------------------------
 echo "== compose up ($PROJECT_NAME)"

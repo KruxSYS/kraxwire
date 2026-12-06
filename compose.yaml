@@ -11,13 +11,14 @@ services:
     build:
       context: ./site
       dockerfile: Dockerfile
-      # Stamped into version.json and the image labels by tools/render.py. install.sh (and
-      # auto-update.sh through it) sets these from the VERSION file and git; a plain
-      # `docker compose up` falls back to today/"local"/the VERSION file's version.
+      # The repo root as a named context: the Dockerfile reads VERSION and CHANGELOG.md from it (the
+      # root .dockerignore sends nothing else), so the stamp always matches the deployed commit.
+      # Nothing version-related comes from .env (ai-pipe keeps .env across deploys).
+      additional_contexts:
+        release: .
+      # Optional footer REV: install.sh passes the git revision; otherwise it reads v<version>.
       args:
-        KRAXWIRE_VERSION: ${KRAXWIRE_VERSION:-0.0.0}
-        BUILD_DATE: ${BUILD_DATE:-}
-        GIT_REV: ${GIT_REV:-}
+        KRAXWIRE_REV: ${KRAXWIRE_REV:-}
     image: kraxwire-site:local
     restart: unless-stopped
     environment:
