@@ -6,7 +6,11 @@ Ask to connect and Block all modes. Driverless: it uses ETW, IP Helper and the W
 
 **Status:** 1.1.0 (stable). The product (service, GUI, kraxctl) is verified end-to-end on a real Windows VM.
 1.1.0 ships it as one installer exe (`Kraxwire-<ver>-setup.exe`) with a single-exe updater
-(`kraxwire-update.exe`), next to the website and release server.
+(`kraxwire-update.exe`), next to the website and release server. Verified on the Windows 11 VM:
+upgrade from a 1.0.1 install.ps1 installation (rules, data and logon task kept), both wizards, an
+update 1.1.0 → 1.1.1 through the daily SYSTEM task, the wrong-SHA and locked-file failure paths
+(nothing changed), and uninstall with and without `/PURGE` (0 WFP filters left). Not done in this
+repo's run: publishing 1.1.0 to the live site, which waits for the operator (see Releases).
 Plans and progress live outside the repo, in the pipeline notes (`.pipeline/plan.md`, `progress.md`).
 
 ## Layout
