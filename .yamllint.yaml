@@ -1,0 +1,5 @@
+# yamllint profile for compose.yaml (the KruxSYS family profile: default rules, 120 columns).
+extends: default
+rules:
+  line-length:
+    max: 120

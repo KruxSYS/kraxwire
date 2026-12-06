@@ -17,8 +17,10 @@ The releases folder mirrors what the website serves from the kraxwire-releases v
 Manifest entries use Screvia's VersionInfo fields (version, channel, arch, released_at, notes_md,
 download_url, sha256, size, min_supported); releases.json adds file_name and notes_html.
 
-Packages ("arch"): x64-setup (Windows installer, dist/ folder zipped) and x64 (Windows portable
-zip, exes only). Only these two are published; the website asks /api/v1/version for both the same way.
+Packages ("arch"): x64-setup (the Windows installer, Kraxwire-<ver>-setup.exe since 1.1.0; 1.0.x
+published a setup.zip) and x64 (the Windows portable zip, exes only). Only these two are published;
+the website asks /api/v1/version for both the same way, and kraxwire-update.exe asks for x64-setup
+and only accepts a /downloads/<ver>/Kraxwire-<ver>-setup.exe there.
 """
 import hashlib
 import html
@@ -247,6 +249,11 @@ def stage(root, version, channel, released, notes_path, setup, portable):
     for arch, src in (("x64-setup", setup), ("x64", portable)):
         if not os.path.isfile(src):
             die(f"package not found: {src}")
+        name = os.path.basename(src)
+        if arch == "x64-setup" and semver_key(version) >= semver_key("1.1.0") and name != f"Kraxwire-{version}-setup.exe":
+            die(f"the x64-setup package of {version} must be Kraxwire-{version}-setup.exe, not {name}")
+        if arch == "x64" and name != f"Kraxwire-{version}-portable.zip":
+            die(f"the x64 package of {version} must be Kraxwire-{version}-portable.zip, not {name}")
         name = os.path.basename(src)
         shutil.copyfile(src, os.path.join(dest + ".tmp", name))
         entries.append({

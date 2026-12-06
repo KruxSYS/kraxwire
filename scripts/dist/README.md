@@ -13,26 +13,52 @@ dialog, menu or detail pane. Switching to Block All always asks for confirmation
 | `kraxwire.exe` | The app (graph, usage, firewall, alerts, settings, tray icon, popups) |
 | `kraxwire-service.exe` | The Windows service `KraxwireSvc` (capture, storage, firewall, alerts) and its management commands |
 | `kraxctl.exe` | Command-line client for scripts and diagnostics |
-| `install.ps1` / `install.cmd` | Installer (asks for administrator rights) |
-| `uninstall.ps1` / `uninstall.cmd` | Uninstaller (`-Purge` also deletes the data) |
-| `TESTING.md` | Step-by-step manual test script for Windows |
-| `SHA256SUMS.txt` | Checksums of these files |
+| `kraxwire-update.exe` | The updater (daily task; `--check` to see what it would do) |
+| `uninstall.exe` | The uninstaller, written by the setup into the install folder (`/PURGE` also deletes the data) |
+| `Kraxwire-<version>-setup.exe` | The installer: one file for a first install and every upgrade |
+| `TESTING.md` | Step-by-step manual test script for Windows (release folder only) |
+| `SHA256SUMS` | Checksums of the release files |
 
 ## Install
 
-1. Copy this folder to the PC (for example to `Downloads\Kraxwire`).
-2. Double-click `install.cmd`, or run `powershell -ExecutionPolicy Bypass -File install.ps1`.
-   Confirm the UAC prompt.
-
-The installer:
-- copies the files to `C:\Program Files\Kraxwire` (`-InstallDir` to change);
+Run `Kraxwire-<version>-setup.exe` and confirm the UAC prompt. The wizard asks for two options
+("Start Kraxwire at logon", "Check for updates daily") and, on a first install, the folder.
+The setup:
+- copies the files to `C:\Program Files\Kraxwire`;
 - installs and starts the service `KraxwireSvc` (LocalSystem, automatic start, restarts on failure);
 - registers the logon task **Kraxwire GUI**, which starts the app elevated and minimised to
-  the tray at logon (`-NoAutostart` to skip; the Settings page can switch it later);
-- creates a Start-menu shortcut (`-NoStartMenu` to skip) and starts the app (`-NoLaunch` to skip).
+  the tray at logon (the Settings page can switch it later);
+- registers the daily task **Kraxwire update** (SYSTEM, 10:00), which runs `kraxwire-update.exe`;
+- adds a Start-menu shortcut and the Apps & features entry, and starts the app.
 
-Running it again upgrades in place: it stops the service, copies the new files and starts it
-again. Rules, history and settings are kept.
+Running a newer setup upgrades in place: it closes the app, stops the service, replaces the files
+and starts the service again. Rules, history, settings and tasks are kept; if the new service does
+not start, the previous version is put back. It also upgrades a Kraxwire 1.0.x installation made
+with `install.cmd`.
+
+Silent install: `Kraxwire-<version>-setup.exe /S` (add `/D=<folder>` last for another folder on a
+first install, `/SITE=<url>` for another release server, `/NOAUTOSTART`, `/NOUPDATETASK`). Exit
+codes: 0 ok, 2 precondition (not an administrator, not 64-bit Windows 10/11, another setup running),
+3 a file is in use and nothing was changed, 4 the new service did not start and the previous version
+was restored. The log is `%ProgramData%\Kraxwire\logs\setup.log`.
+
+## Updates
+
+`kraxwire-update.exe` asks the release server (https://kraxwire.kruxsys.com) for a newer setup,
+checks its size and SHA-256 against the manifest, runs it silently and checks that the service
+runs the new version. Any failure leaves the installed version as it was.
+
+```
+kraxwire-update.exe --check          # 0 up to date, 10 update available, 11 nothing published
+kraxwire-update.exe                  # update now (elevated prompt)
+schtasks /Run /TN "Kraxwire update"  # what the daily task does
+```
+
+Other exit codes: 1 usage/configuration, 2 network or manifest, 3 size/SHA-256 mismatch, 4 the
+setup failed (version unchanged), 5 the service is not at the new version, 6 another update or setup
+is running, 7 the setup was still running after 10 minutes (left to finish). The log is
+`%ProgramData%\Kraxwire\logs\update.log`. To turn automatic updates off:
+`schtasks /Delete /TN "Kraxwire update" /F`.
 
 ## Run
 
@@ -97,15 +123,18 @@ Firewall page (or `kraxctl reset`) removes all rules.
 - `%ProgramData%\Kraxwire\kraxwire.db`: SQLite database (traffic history, apps, hosts,
   rules, alerts, settings). Per-minute detail is kept 7 days, hourly 90 days, daily forever,
   alerts 365 days; this can be changed in Settings → History.
-- `%ProgramData%\Kraxwire\logs\service.log`: service log.
-- Nothing is sent anywhere. Host names come from the system's own DNS lookups.
+- `%ProgramData%\Kraxwire\logs\service.log`, `setup.log`, `update.log`: service, setup and updater logs.
+- `%ProgramData%\Kraxwire\updates\`: the updater's settings (`updater.json`) and downloads.
+- Nothing is sent anywhere except the updater's daily version check (one GET to the release server,
+  no identifiers). Host names come from the system's own DNS lookups.
 
 ## Uninstall
 
-`uninstall.cmd` (or `uninstall.ps1`) closes the app and stops the service. It then removes all
-Kraxwire firewall filters, the WFP sublayer and provider, the service, the logon task, the
-shortcut and the program folder, and checks that no Kraxwire WFP objects are left. Add
-`-Purge` to delete `%ProgramData%\Kraxwire` too; by default the data is kept.
+Settings → Apps → Installed apps → Kraxwire → Uninstall (or `uninstall.exe` in the install folder).
+It closes the app and stops the service, then removes all Kraxwire firewall filters, the WFP
+sublayer and provider, the service, both tasks, the shortcut and the program files. Your data in
+`%ProgramData%\Kraxwire` is kept unless you tick "Also delete my Kraxwire data". Silently:
+`uninstall.exe /S` (keeps the data) or `uninstall.exe /S /PURGE` (deletes it).
 
 ## Troubleshooting
 
@@ -123,6 +152,6 @@ shortcut and the program folder, and checks that no Kraxwire WFP objects are lef
 
 ## Licences
 
-Kraxwire is MIT licensed. It bundles the fonts Roboto and Oswald (SIL Open Font License 1.1)
+Kraxwire is MIT licensed. It bundles the fonts Inter and Cascadia Mono (SIL Open Font License 1.1)
 and a symbols subset of DejaVu Sans (Bitstream Vera/DejaVu licence), embedded in
 `kraxwire.exe`. It uses no GlassWire code or assets.

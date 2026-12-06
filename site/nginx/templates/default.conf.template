@@ -5,6 +5,8 @@
 #   /healthz                200 "ok", from the image alone (healthy before anything is published)
 #   /api/v1/version         update manifest per channel and package: ?channel=stable|beta&arch=x64|x64-setup
 #                           -> /srv/releases/updates/<channel>/<arch>.json, or 404 (Screvia's endpoint and format)
+#                           x64-setup = Kraxwire-<ver>-setup.exe (since 1.1.0; kraxwire-update.exe asks for it),
+#                           x64 = Kraxwire-<ver>-portable.zip
 #   /api/v1/releases        every published package -> /srv/releases/api/releases.json, or [] when none
 #   /downloads/<ver>/<file> release files from the kraxwire-releases volume (read-only)
 
@@ -21,7 +23,7 @@ map $arg_arch $kraxwire_arch {
     x64       x64;
     x64-setup x64-setup;
 }
-# Binaries download as attachments; checksums and notes open as text.
+# Binaries (the setup.exe, the zips) download as attachments; checksums and notes open as text.
 map $uri $kraxwire_disposition {
     default        "";
     ~*\.(exe|zip|gz)$ attachment;
@@ -100,6 +102,7 @@ server {
         gzip off;
         gzip_static off;
         types {
+            # The installer: the IANA type for PE files (browsers save it; never rendered).
             application/vnd.microsoft.portable-executable exe;
             application/zip                               zip;
             application/gzip                              gz;

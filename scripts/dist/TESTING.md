@@ -69,30 +69,49 @@ If something goes badly wrong, this always restores network access:
 ## 1. Package integrity
 
 ```powershell
-cd <the dist folder>
-Get-Content SHA256SUMS.txt | ForEach-Object {
+cd <the folder with the downloads>
+Get-Content SHA256SUMS | ForEach-Object {
   $h, $f = $_ -split '\s+', 2; $f = $f.TrimStart('*')
-  "{0}  {1}" -f ((Get-FileHash $f -Algorithm SHA256).Hash.ToLower() -eq $h), $f }
+  if (Test-Path $f) { "{0}  {1}" -f ((Get-FileHash $f -Algorithm SHA256).Hash.ToLower() -eq $h), $f } }
+(Get-Item .\Kraxwire-*-setup.exe).VersionInfo | Format-List CompanyName, ProductName, ProductVersion
 ```
 
-**Pass**: every line starts with `True`. (Imports: `x86_64-w64-mingw32-objdump -p` lists only
-Windows system DLLs; `build-dist.sh` checks this.)
+**Pass**: every line starts with `True`; the setup's version info says KruxSYS, Kraxwire and the
+release version. (Imports: `x86_64-w64-mingw32-objdump -p` lists only Windows system DLLs for all
+four exes; `build-dist.sh` checks this.)
 
 ## 2. Install
 
-Double-click `install.cmd` and confirm UAC (or `.\install.ps1` in the admin prompt).
+Double-click `Kraxwire-<version>-setup.exe`, confirm UAC, keep both options, Next → Install → Finish
+with "Start Kraxwire" ticked. (Silent: `.\Kraxwire-<version>-setup.exe /S; $LASTEXITCODE` → 0.)
 
 ```powershell
+$K = 'C:\Program Files\Kraxwire'
 Get-Service KraxwireSvc | Format-List Name, Status, StartType
 (Get-CimInstance Win32_Service -Filter "Name='KraxwireSvc'").PathName
-Get-ScheduledTask -TaskName 'Kraxwire GUI' | Select-Object TaskName, State, @{n='RunLevel';e={$_.Principal.RunLevel}}
+Get-ScheduledTask -TaskName 'Kraxwire GUI', 'Kraxwire update' | Select-Object TaskName, State, @{n='User';e={$_.Principal.UserId}}, @{n='RunLevel';e={$_.Principal.RunLevel}}
 Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Kraxwire.lnk"
-kraxwire-service status
+Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Kraxwire' | Format-List DisplayName, DisplayVersion, Publisher, UninstallString
+& "$K\kraxwire-service.exe" status
+& "$K\kraxwire-update.exe" --check; $LASTEXITCODE
 ```
 
 **Pass**: the service is Running and Automatic, with path `"C:\Program Files\Kraxwire\kraxwire-service.exe" --service`;
-the task exists with RunLevel `Highest`; the shortcut exists; `status` prints `firewall on (wfp (N filters))`
-and `capture: etw (…)`; the Kraxwire window opened and a Kraxwire icon is in the notification area.
+"Kraxwire GUI" runs as you with RunLevel `Highest`, "Kraxwire update" as `SYSTEM`; the shortcut exists; Apps & features
+shows Kraxwire, the version and KruxSYS; `status` prints the version, `firewall on (wfp (N filters))` and `capture: etw (…)`;
+`--check` exits 0 (up to date); the Kraxwire window opened and a Kraxwire icon is in the notification area.
+
+## 2b. Upgrade and updates
+
+- **Upgrade in place:** with a rule in place (`kraxctl rule block C:\Windows\System32\curl.exe out`), run a newer
+  setup with `/S`. **Pass**: exit 0, the service runs the new version (`kraxwire-service status`), `kraxctl rules` still
+  lists the rule, both tasks still exist, `%ProgramData%\Kraxwire\logs\setup.log` ends with "is installed".
+- **From 1.0.x:** on a machine with 1.0.x installed by `install.cmd`, run the new setup once. **Pass**: as above, plus
+  `install.ps1`/`uninstall.ps1` are gone from the install folder and the Apps & features entry and the
+  "Kraxwire update" task exist.
+- **Updater:** when a newer version is published, `kraxwire-update.exe --check` exits 10; `schtasks /Run /TN "Kraxwire update"`
+  then updates (task Last Result 0, the service at the new version, `update.log` shows "size and SHA-256 match the
+  manifest" and "updated"); a second run exits 0 ("up to date").
 
 ## 3. Pipes and elevation
 
@@ -392,11 +411,12 @@ the reboot, and the app was started at logon (step 19).
 
 ## 21. Uninstall
 
-Double-click `uninstall.cmd` (or `"$K\uninstall.ps1"`; add `-Purge` to delete the data).
+Settings → Apps → Installed apps → Kraxwire → Uninstall (or `& "$K\uninstall.exe" /S`; add `/PURGE` to delete the
+data; the uninstaller returns at once and finishes in the background, so wait a few seconds before checking).
 
 ```powershell
 Get-Service KraxwireSvc -ErrorAction SilentlyContinue                 # nothing
-Get-ScheduledTask 'Kraxwire GUI' -ErrorAction SilentlyContinue        # nothing
+Get-ScheduledTask 'Kraxwire GUI', 'Kraxwire update' -ErrorAction SilentlyContinue   # nothing
 netsh wfp show filters file=C:\KraxTest\filters.xml | Out-Null
 netsh wfp show state   file=C:\KraxTest\state.xml   | Out-Null
 Select-String -Path C:\KraxTest\filters.xml, C:\KraxTest\state.xml `
@@ -404,9 +424,9 @@ Select-String -Path C:\KraxTest\filters.xml, C:\KraxTest\state.xml `
 Test-Path "C:\Program Files\Kraxwire"; Test-Path "$env:ProgramData\Kraxwire"
 ```
 
-**Pass**: the uninstaller ends with "Kraxwire is uninstalled (no service, no WFP provider/sublayer/filters left)"; no
-service and no task; the `Select-String` count is **0**; the program folder is gone; the data folder is gone only with
-`-Purge`. Finally remove `C:\KraxTest`.
+**Pass**: the uninstaller ends with "Kraxwire is uninstalled: no service, no WFP filters left"; no service
+(`sc query KraxwireSvc` → 1060) and no tasks; the `Select-String` count is **0**; the program folder is gone and Apps &
+features no longer lists Kraxwire; the data folder is gone only with `/PURGE`. Finally remove `C:\KraxTest`.
 
 ## 22. System monitors (A7–A12)
 

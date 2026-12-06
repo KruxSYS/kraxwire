@@ -3,7 +3,7 @@
 # ai-pipe publishes the entry service (web:8080); no host ports are published here.
 # Settings come from .env (see .env.example). Published releases live in the named
 # volume kraxwire-releases, written by scripts/publish-release.sh and read by
-# scripts/win/kraxwire-update.ps1 (the Windows updater client); it is also where
+# kraxwire-update.exe (the Windows updater, crates/kraxwire-update); it is also where
 # scripts/auto-update.sh records its last-applied tag (state/last-applied).
 
 services:

@@ -4,8 +4,9 @@
 real-time traffic graph, usage history, alerts and a per-app firewall with Click to block,
 Ask to connect and Block all modes. Driverless: it uses ETW, IP Helper and the WFP user-mode API only.
 
-**Status:** 1.0.1 (stable). The product (service, GUI, kraxctl, installer) is verified end-to-end on a real
-Windows VM; the website, release server, installer and updaters are the 1.0.0/1.0.1 deliverable.
+**Status:** 1.1.0 (stable). The product (service, GUI, kraxctl) is verified end-to-end on a real Windows VM.
+1.1.0 ships it as one installer exe (`Kraxwire-<ver>-setup.exe`) with a single-exe updater
+(`kraxwire-update.exe`), next to the website and release server.
 Plans and progress live outside the repo, in the pipeline notes (`.pipeline/plan.md`, `progress.md`).
 
 ## Layout
@@ -16,6 +17,9 @@ Plans and progress live outside the repo, in the pipeline notes (`.pipeline/plan
 | `crates/kraxwire-service` | `kraxwire-service.exe`, the Windows service `KraxwireSvc` (LocalSystem) + management CLI |
 | `crates/kraxctl` | `kraxctl.exe`, a CLI client for diagnostics and scripted tests |
 | `crates/kraxwire` | `kraxwire.exe`, the egui/eframe GUI (`--demo` runs without a service; `--renderer glow\|wgpu`) |
+| `crates/kraxwire-update` | `kraxwire-update.exe`, the updater: manifest → setup.exe → SHA-256 → silent install → version check |
+| `scripts/installer` | `kraxwire.nsi`, the NSIS installer/uninstaller, and its wizard art |
+| `site/` | the website and release server (see below) |
 
 ## Look (KruxSYS brand)
 The GUI follows the KruxSYS design language (kruxsys.com):
@@ -28,8 +32,11 @@ The theme lives in `crates/kraxwire/src/theme.rs` (tokens only; views use no lit
 
 ## Build
 ```sh
-cargo test                       # Linux: core tests
-./scripts/build-dist.sh          # Windows release binaries → dist/ (x86_64-pc-windows-gnu, static CRT)
+cargo test --workspace --locked  # Linux: core, GUI, kraxctl and updater tests
+./scripts/build-dist.sh          # Windows release binaries → dist/ (x86_64-pc-windows-gnu, static CRT,
+                                 # import gate: system DLLs only)
+./scripts/release.sh             # + dist/Kraxwire-<ver>-setup.exe, -portable.zip and SHA256SUMS
+node scripts/site-layout-check.mjs http://<site>   # homepage/site layout check at 5 widths
 ```
 
 ## Website and release server
@@ -58,25 +65,97 @@ scripts/auto-update.sh           # the stack updater (ai-pipe-invoked): newest t
 updater's state (`state/last-applied` inside the volume) survive redeploys.
 
 ## Releases
-`scripts/release.sh` builds the two deterministic packages (setup.zip = the whole dist folder,
-portable.zip = the three exes + README); `scripts/publish-release.sh <ver>` stages them into the
-releases volume from `dist/` (releases.json, updates manifests, downloads/<ver>/ with SHA256SUMS
-and the CHANGELOG section as notes). The CHANGELOG section is the gate: a version without one is
-refused. Tags: `v<version>` on the release commit.
+`scripts/release.sh` builds the two packages from `dist/`:
+
+- **`Kraxwire-<ver>-setup.exe`**, the installer: NSIS 3.09 (pinned in `nsis.lock`, fetched and
+  SHA-256-checked by `scripts/fetch-nsis.sh`, run natively on Linux, as in Krunk), script
+  `scripts/installer/kraxwire.nsi`. VERSIONINFO: Kraxwire / KruxSYS / `VERSION`; asks for admin.
+- **`Kraxwire-<ver>-portable.zip`**, the three app exes + README, deterministic (sorted names,
+  fixed timestamps).
+- **`SHA256SUMS`** covering both packages and the loose exes.
+
+**Reproducibility:** the setup's payload and wizard art are touched to `SOURCE_DATE_EPOCH` (default:
+the last commit's time) before makensis runs, so rebuilding the same commit from the same exes
+gives a byte-identical setup.exe (checked for 1.1.0: two builds, same SHA-256, also after touching
+the sources). The exes themselves come from the pinned toolchain and `Cargo.lock`; a clean rebuild
+on another machine is not guaranteed to be bit-identical (paths, toolchain patch level), so the
+published `SHA256SUMS` are the reference.
+
+`scripts/publish-release.sh <ver> [--live | --volume NAME]` stages a version into a releases
+volume (releases.json, the `updates/<channel>/<arch>.json` manifests, `downloads/<ver>/` with
+`SHA256SUMS` and the CHANGELOG section as notes). The CHANGELOG section is the gate: a version
+without one is refused, and since 1.1.0 the `x64-setup` package must be the setup.exe. Tags:
+`v<version>` on the release commit.
+
+**Publishing 1.1.0 to the live site (after the operator has applied the 1.1.0 stack):**
+
+```sh
+scripts/publish-release.sh 1.1.0 --live          # x64-setup → setup.exe, x64 → portable.zip
+# optional: backfill 1.0.1 (only ever published to staging) from its tag, only if it rebuilds
+# byte-identically to the published hashes
+git worktree add /work/kraxwire-v101 v1.0.1 && (cd /work/kraxwire-v101 && CARGO_TARGET_DIR=/work/kraxwire-v101-target scripts/release.sh)
+sha256sum /work/kraxwire-v101/dist/Kraxwire-1.0.1-*.zip   # must be d1e415f9… (setup.zip) and 7bb8b5e6… (portable.zip)
+scripts/publish-release.sh 1.0.1 --live --dist-dir /work/kraxwire-v101/dist
+git worktree remove --force /work/kraxwire-v101 && rm -rf /work/kraxwire-v101-target
+```
+
+Publishing 1.1.0 switches `arch=x64-setup` to the exe at once: from then on a 1.0.x
+`kraxwire-update.ps1` stops with an error (it cannot unzip an exe) and changes nothing; 1.0.x
+machines upgrade by running the 1.1.0 setup once by hand.
 
 ## Installing and updating Windows
-- **Installer** (`dist/install.ps1`, the setup package's `install.cmd`): idempotent — first
-  install or upgrade in place (stops the service, copies the new files, re-points the service at
-  the new folder, keeps `%ProgramData%\Kraxwire` data, rules and the logon task); verifies every
-  copied file against the package's SHA256SUMS; prints the installed version and the site URL.
-  Uninstall (`uninstall.ps1`) removes the service, tasks and files; `-Purge` also deletes the data.
-- **Windows updater** (`scripts/win/kraxwire-update.ps1`, the O10 script client): checks
-  `/api/v1/version?channel=stable&arch=x64-setup`, downloads the setup package, verifies its
-  SHA-256 and every file inside it, re-runs the installer and verifies the service is back;
-  `-Schedule` registers a daily scheduled task. The in-app self-updater
-  (`kraxwire-service update`) is the declared follow-up.
+- **Install / upgrade:** run `Kraxwire-<ver>-setup.exe` (UAC). Interactive: welcome, two options
+  ("Start Kraxwire at logon", "Check for updates daily"), folder (first install only), finish
+  with "Start Kraxwire". The same exe upgrades in place: it closes the app, stops the service,
+  checks every file can be replaced (an in-use file is moved aside to `*.old-kraxwire`; if one can
+  be neither, nothing changes, exit 3), keeps a rollback copy, copies the files, re-points and
+  starts the service and checks it reports the new version — or puts the previous version back
+  (exit 4). `%ProgramData%\Kraxwire` (rules, history, settings) is never touched, and the existing
+  tasks are kept. A 1.0.x installation made by `install.ps1` is found through the service's
+  ImagePath and upgraded the same way (its scripts are deleted).
+  - Switches: `/S` silent · `/D=<folder>` (first install; last on the line) · `/SITE=<url>` the
+    updater's release server · `/NOAUTOSTART` · `/NOUPDATETASK`.
+  - Exit codes: 0 ok · 1 cancelled · 2 precondition (not admin, not 64-bit, older than Windows 10,
+    another setup running) · 3 a file is in use, nothing changed · 4 the service did not start,
+    previous version restored (or, on a first install, nothing left installed).
+  - It registers Apps & features (`Kraxwire`, KruxSYS, version, icon, uninstall strings), the
+    Start-menu shortcut, the logon task **Kraxwire GUI** and the daily task **Kraxwire update**
+    (SYSTEM, 10:00). Log: `%ProgramData%\Kraxwire\logs\setup.log`.
+- **Uninstall:** Apps & features, or `uninstall.exe [/S] [/PURGE]` in the install folder. Removes
+  the service, every Kraxwire WFP filter, the sublayer and the provider, both tasks, the shortcut
+  and the files; data is kept unless "Also delete my Kraxwire data" is ticked or `/PURGE` is
+  passed. Exit 1 if the service is still registered afterwards. Note for scripts: an NSIS
+  uninstaller copies itself to `%TEMP%` and returns at once; wait for that copy (`Au_.exe`) or run
+  `uninstall.exe /S _?=<install folder>` (then delete `uninstall.exe` and the folder yourself).
+- **Updater** `kraxwire-update.exe` (in the install folder; the daily SYSTEM task runs it with
+  `--scheduled`):
+  1. `GET <site>/api/v1/version?channel=<stable|beta>&arch=x64-setup`; the manifest must name
+     `/downloads/<ver>/Kraxwire-<ver>-setup.exe` on the same site, a 64-hex SHA-256 and a sane size;
+  2. compare with the installed version (`kraxwire-service.exe --version`);
+  3. download into `%ProgramData%\Kraxwire\updates\<ver>\` (SYSTEM/Administrators-only folder;
+     links refused) and check size + SHA-256;
+  4. re-hash it while holding it write-locked and run it with `/S /UPDATE`; wait up to 10 minutes
+     (a setup still running then is left to finish, never killed: exit 7);
+  5. check that the service runs and reports the new version over its pipe; 6. delete the download.
 
-The updater scripts and the stack updater are the two mechanisms; both read the same manifest.
+  `kraxwire-update.exe --check | --force | --site URL | --channel stable|beta | --configure`.
+  Exit codes: 0 up to date or updated · 10 update available (`--check`) · 11 nothing published ·
+  1 usage/config (not installed, not elevated) · 2 network or manifest · 3 size/SHA-256 mismatch ·
+  4 setup failed, version unchanged · 5 service not at the new version · 6 another update or
+  setup running · 7 setup still running after 10 minutes. Log:
+  `%ProgramData%\Kraxwire\logs\update.log` (rotated at 1 MB).
+  - **Site:** `--site`, else `%ProgramData%\Kraxwire\updates\updater.json` (written by the setup's
+    `kraxwire-update --configure [--site <url>]`; trusted only while only SYSTEM/Administrators can
+    change it), else the built-in `https://kraxwire.kruxsys.com`.
+  - **The running updater is locked** while the setup replaces it: the setup renames the in-use
+    `kraxwire-update.exe` to `kraxwire-update.exe.old-kraxwire` (allowed for a running image) and
+    writes the new one; the next run deletes the old file.
+- **Migration from 1.0.x:** run the 1.1.0 setup.exe once by hand (see above). The 1.0.x
+  `kraxwire-update.ps1` cannot install it: it stops at `Expand-Archive` with exit 1, before it
+  stops anything. The 1.0.x scripts live on in `scripts/legacy/` (not shipped).
+
+Two update mechanisms, one manifest: `kraxwire-update.exe` for Windows machines, `scripts/auto-update.sh`
+for the website stack.
 
 ## Service (elevated prompt)
 ```
@@ -90,10 +169,25 @@ kraxctl.exe status
 
 Frames are a little-endian `u32` length followed by JSON. `Hello{proto:1}` → `Welcome`.
 
-## Configuration, data and rollback
-- **Stack config**: `.env` (seeded from `.env.example` by `install.sh`) — `MANIFEST_CACHE_CONTROL`
-  and `DOWNLOAD_MAX_AGE` for the release endpoints. `KRAXWIRE_SITE_URL` is the printed address.
-- **Product data**: `%ProgramData%\Kraxwire` on the Windows host (rules, history, the SQLite db) —
-  keep the folder when backing up; `uninstall.ps1 -Purge` deletes it.
-- **Manual rollback**: `git checkout v<previous>` then `./install.sh` (or let `scripts/auto-update.sh`
-  do it — the previous healthy tag is in `state/last-applied` inside the releases volume).
+## Configuration, data, backup and rollback
+- **Stack config**: `.env` (seeded from `.env.example` by `install.sh`; never committed) —
+  `MANIFEST_CACHE_CONTROL` and `DOWNLOAD_MAX_AGE` for the release endpoints, and the release stamp
+  `KRAXWIRE_VERSION` / `BUILD_DATE` / `GIT_REV` (version.json, footer, image labels; `install.sh`
+  exports them from `VERSION` and git, `.env` keeps `service_stage` and plain `docker compose up`
+  stamping the same). No secrets anywhere.
+- **Release data**: the named volume `kraxwire-releases` (`<project>_kraxwire-releases`, listed in
+  `service.json` `persist`): `downloads/`, `api/releases.json`, `updates/` and `state/last-applied`.
+  Back it up with
+  `docker run --rm -v live-kraxwire_kraxwire-releases:/r:ro -v "$PWD":/b alpine:3.21 tar -C /r -czf /b/kraxwire-releases.tgz .`
+  and restore by extracting into the (empty) volume the same way.
+- **Product data**: `%ProgramData%\Kraxwire` on each Windows machine (the SQLite database with rules,
+  history, alerts and settings; `logs\`; `updates\` for the updater). Back it up by copying the
+  folder while the service is stopped (`kraxwire-service stop`). Upgrades and `uninstall.exe` keep
+  it; `uninstall.exe /PURGE` deletes it.
+- **Rollback, website**: `git checkout v<previous>` then `./install.sh` (or let
+  `scripts/auto-update.sh` do it — the last healthy tag is in `state/last-applied` inside the
+  releases volume). Published releases stay in the volume.
+- **Rollback, Windows**: run the previous version's setup.exe (all versions stay on the download
+  page); it installs over the newer one and keeps the data. Disable the daily task first
+  (`schtasks /Change /TN "Kraxwire update" /DISABLE`) or it updates again the next day. A failed
+  upgrade rolls itself back (setup exit 4).
