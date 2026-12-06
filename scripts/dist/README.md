@@ -113,7 +113,7 @@ shortcut and the program folder, and checks that no Kraxwire WFP objects are lef
 | The app says **Read-only** | It was started without administrator rights: **Restart as administrator**. The logon task starts it elevated. |
 | No connection prompt in Ask to Connect | `kraxctl ask` lists pending prompts. A prompt closed with ✕ returns with the next request. Prompts are not shown for apps with a rule (`kraxctl rules`). |
 | No alert popups | Check Settings → Notifications (popups on, not snoozed) and Settings → Alerts (type enabled). Alerts are still stored while snoozed. |
-| Blank or flickering window | The app uses OpenGL by default; try `kraxwire.exe --renderer wgpu` (or set `KRAXWIRE_RENDERER=wgpu`). |
+| Blank or flickering window | The app uses Direct3D 12 (wgpu) by default and falls back to OpenGL by itself if that fails; to force one, start `kraxwire.exe --renderer glow` or `--renderer wgpu` (or set `KRAXWIRE_RENDERER`). |
 | Tray icon does not react | Run `set KRAXWIRE_DEBUG_TRAY=1` and start the app from that prompt; tray events go to `%TEMP%\kraxwire-tray.log`. |
 | Usage looks too low | Data is attributed per process from ETW; `kraxctl adapters --last 1h` shows the adapter counters for comparison (expect within about 10 %). |
 

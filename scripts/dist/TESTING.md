@@ -1,38 +1,37 @@
 # Kraxwire manual test script (Windows 10/11 x64)
 
 Run the steps in order on a test PC or VM, signed in as an administrator. Every step has the
-exact commands and a **Pass** condition. The column "In development" says whether the check
-already passed on the developer's Windows 11 VM (with evidence in `progress.md`) or is still
-**pending** a Windows run. Pending checks are mainly the shared-VM-deferred ones, and those
-Wine cannot test.
+exact commands and a **Pass** condition. The column "In development" says where the check
+passed on the developer's Windows 11 VM (build 26200, evidence in `progress.md`, milestone M12
+= the full run of this script with the release package on 2026-12-06).
 
 Steps 7–10 and 13 change networking for the whole machine. Do them only on a machine nobody
 else is using, and arm the **safety net** (step 0.3) first.
 
 | Step | Covers | In development |
 |---|---|---|
-| 1 | Package integrity, system-DLL imports | verified (Linux objdump, M11) |
-| 2 | Install, service, logon task, shortcut | pending (scripts new in M11) |
-| 3 | Pipes and elevation (View vs Ctl) | verified M4 |
-| 4 | Graph shows curl within ~2 s | verified with kraxctl M6; GUI pending |
-| 5 | Usage within ±10 % of adapter counters | verified M6 (≈5 %) |
-| 6 | History survives service restart and reboot | verified M6 (restart + cold boot) |
-| 7 | Block / unblock curl (GUI and kraxctl) | kraxctl verified M7; GUI pending |
+| 1 | Package integrity, system-DLL imports | verified M12 |
+| 2 | Install, service, logon task, shortcut | verified M12 (fresh install and upgrade) |
+| 3 | Pipes and elevation (View vs Ctl) | verified M4, M12 |
+| 4 | Graph shows curl within ~2 s | verified M12 (GUI + kraxctl) |
+| 5 | Usage within ±10 % of adapter counters | verified M12 (4.6 %) |
+| 6 | History survives service restart and reboot | verified M6, M12 |
+| 7 | Block / unblock curl (GUI and kraxctl) | verified M12 |
 | 8 | Blocked while the service is stopped (fail-closed) | verified M7 |
-| 9 | Ask to Connect: popup, Allow, Block, stacking, one alert per prompt (A5) | kraxctl verified M7; popup + A5 pending |
-| 10 | Block All: loopback works, rules restored | verified M7 |
-| 11 | Off and Reset | verified M7 |
-| 12 | Alerts A1, A2, A3, hosts, type toggle, snooze | verified M8 |
-| 13 | Connectivity lost/restored (A4) | pending |
-| 14 | Toasts on real Windows | pending |
-| 15 | Tray icon, menu and clicks | pending (Wine does not deliver tray clicks) |
-| 16 | GUI renderer on the target (glow / wgpu) | pending |
-| 17 | Read-only GUI (not elevated) | pending (demo verified) |
-| 18 | Start the service from the GUI | pending (Wine banner verified) |
-| 19 | Start with Windows | pending |
-| 20 | Rules and blocking survive a reboot | pending |
-| 21 | Uninstall leaves no WFP objects | verified M7 (`kraxwire-service uninstall`); `uninstall.ps1` pending |
-| 22 | System monitors A7–A12 (DNS, proxy, ARP, adapters, RDP, firewall state) | unit tests only; Windows run pending |
+| 9 | Ask to Connect: popup, Allow, Block, stacking, one alert per prompt (A5) | verified M12 |
+| 10 | Block All: loopback works, rules restored | verified M7, M12 |
+| 11 | Off and Reset | verified M7, M12 |
+| 12 | Alerts A1, A2, A3, hosts, type toggle, snooze | verified M8, M12 |
+| 13 | Connectivity lost/restored (A4) | verified M12 |
+| 14 | Toasts on real Windows | verified M12 |
+| 15 | Tray icon, menu and clicks | verified M12 |
+| 16 | GUI renderer on the target (wgpu / glow) | verified M12 (glow unavailable on the VM, falls back to wgpu) |
+| 17 | Read-only GUI (not elevated) | verified M12 |
+| 18 | Start the service from the GUI | verified M12 |
+| 19 | Start with Windows | verified M12 (toggle; autostart after reboot) |
+| 20 | Rules and blocking survive a reboot | verified M12 |
+| 21 | Uninstall leaves no WFP objects | verified M12 (with and without -Purge) |
+| 22 | System monitors A7–A12 (DNS, proxy, ARP, adapters, RDP, firewall state) | A7, A8, A9, A12 verified M12; A10 needs an adapter plugged in/out; A11 needs a second machine |
 
 ## 0. Preparation
 
@@ -213,7 +212,8 @@ Copy-Item C:\Windows\System32\curl.exe C:\KraxTest\curl_d.exe
 kraxctl ask
 kraxctl alerts --type ask --limit 3
 ```
-**Pass**: one queue entry for curl_d with `attempts` 3, and exactly **one** "Outgoing connection" alert for curl_d.
+**Pass**: one queue entry for curl_d with `attempts` 3 or more (every address curl tries counts; example.com
+has two IPv4 addresses, so 6 is normal), and exactly **one** "Outgoing connection" alert for curl_d.
 
 ```powershell
 kraxctl mode click
@@ -308,7 +308,7 @@ Disarm-SafetyNet
 ```
 
 **Pass**: one "Internet connection was lost." and one "Internet connection now available." alert (Logs severity),
-each about 5 s (the default debounce) after the change; NCSI can add a few seconds after the adapter comes back. Device-list alerts for the adapter may appear as well.
+each about 5–7 s (the default 5 s debounce plus detection) after the change.
 
 ## 14. Toasts on real Windows
 
@@ -338,9 +338,10 @@ each about 5 s (the default debounce) after the change; NCSI can add a few secon
 
 ## 16. Renderer
 
-Start `kraxwire.exe` (glow, the default), then `kraxwire.exe --renderer wgpu`.
-**Pass**: both draw the full UI; the status bar names the renderer. If one fails it falls back to the other
-(log line "retrying with …"). Note which one works on the target.
+Start `kraxwire.exe` (wgpu with Direct3D 12, the default on Windows), then `kraxwire.exe --renderer glow`.
+**Pass**: both draw the full UI; the status bar names the renderer actually used. If one cannot start, the
+other is used instead (on the developer VM, without a GPU driver, glow fell back to "wgpu Dx12 – Microsoft
+Basic Render Driver").
 
 ## 17. Read-only GUI
 
@@ -424,7 +425,8 @@ Disarm-SafetyNet
 ```
 
 A11: sign in to this PC over Remote Desktop from another machine, sign out, then run
-`kraxctl alerts --type rdp --limit 3`. A10: after step 13, run `kraxctl alerts --type devices --limit 4`.
+`kraxctl alerts --type rdp --limit 3`. A10: plug a USB network adapter in and out, then run
+`kraxctl alerts --type devices --limit 4`.
 
 **Pass**:
 - A7: one "DNS server settings changed" for the change and one for the revert.
@@ -432,4 +434,5 @@ A11: sign in to this PC over Remote Desktop from another machine, sign out, then
 - A9: "ARP table content changed" with the old and the new MAC for `$ip`.
 - A12: "Windows Firewall (Public)" is now off, then on.
 - A11: "RDP connected" and "RDP disconnected" (Logs severity).
-- A10: "Device … was removed/added" around step 13.
+- A10: "Device … was removed/added" when a network adapter is plugged in or out (a USB adapter, for
+  example). Disabling an adapter (step 13) does not count: Windows keeps it in the interface list.
