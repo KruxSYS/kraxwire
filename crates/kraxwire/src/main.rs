@@ -488,29 +488,55 @@ impl KraxApp {
                 }
                 ui.add_space(6.0);
                 self.firewall_control(ui, &conn, &status, can_change, compact);
-                if incognito {
-                    ui.add_space(6.0);
-                    crate::views::badge(ui, if compact { "Paused" } else { "Recording paused" }, Tone::Warn)
-                        .on_hover_text(
-                            "The graph stays live, but no traffic is stored. \
-                             Untick Pause recording in the tray menu to resume.",
-                        );
-                }
-                if let Some(u) = snooze {
-                    ui.add_space(6.0);
-                    crate::views::badge(
-                        ui,
-                        &if compact {
-                            "Snoozed".to_string()
-                        } else {
-                            format!("Snoozed until {}", theme::hm(u))
-                        },
-                        Tone::Warn,
-                    )
-                    .on_hover_text(format!(
+                // Warning badges get only the room the tabs leave (they never overlap a tab):
+                // full text, else short words, else one combined badge.
+                let paused_tip = "The graph stays live, but no traffic is stored. \
+                                  Untick Pause recording in the tray menu to resume.";
+                let snooze_tip = snooze.map(|u| {
+                    format!(
                         "Alert popups are snoozed until {}. Change it in Settings or the tray menu.",
                         theme::date_time(u)
-                    ));
+                    )
+                });
+                let long: Vec<(String, String)> = [
+                    incognito.then(|| ("Recording paused".to_string(), paused_tip.to_string())),
+                    snooze.zip(snooze_tip.clone()).map(|(u, t)| {
+                        (format!("Snoozed until {}", theme::hm(u)), t)
+                    }),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                let short: Vec<(String, String)> = [
+                    incognito.then(|| ("Paused".to_string(), paused_tip.to_string())),
+                    snooze_tip.clone().map(|t| ("Snoozed".to_string(), t)),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                let need = |v: &[(String, String)]| -> f32 {
+                    v.iter()
+                        .map(|(t, _)| crate::views::badge_width(ui, t) + 6.0)
+                        .sum()
+                };
+                let room = ui.available_width() - 8.0;
+                let pick = if need(&long) <= room {
+                    long
+                } else if need(&short) <= room {
+                    short
+                } else if !short.is_empty() && crate::views::badge_width(ui, "!") + 6.0 <= room {
+                    let tip = short
+                        .iter()
+                        .map(|(_, t)| t.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    vec![("!".to_string(), tip)]
+                } else {
+                    Vec::new()
+                };
+                for (text, tip) in pick {
+                    ui.add_space(6.0);
+                    crate::views::badge(ui, &text, Tone::Warn).on_hover_text(&tip);
                 }
             });
         });
