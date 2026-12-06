@@ -32,8 +32,8 @@ Click to block and Block all modes. Driverless: it uses ETW, IP Helper and the W
 1.2.0 on the Windows 11 VM: silent upgrade 1.0.1 → 1.1.1 → 1.2.0 keeping the stored mode, the
 new window, update check against the staging stack, delete app, and the startup gate's
 stop/start lifecycle (`scripts/vm/v120/`). That run also found and fixed a crash at every service
-stop (present since 1.0). **1.2.0 is staged and proposed; publishing it live waits for the
-operator's Apply** (commands under Releases). The product (service, GUI, kraxctl) is verified
+stop (present since 1.0). **1.2.0 is published on the live site** (stack 0692923 auto-applied,
+`publish-release.sh 1.2.0 --live`, live battery 36 PASS, layout check passed). The product (service, GUI, kraxctl) is verified
 end-to-end on a real Windows VM. It ships as one
 installer exe (`Kraxwire-<ver>-setup.exe`) with a single-exe updater (`kraxwire-update.exe`), next to
 the website and release server (https://kraxwire.kruxsys.com). How the firewall works (WFP layers,
@@ -118,8 +118,7 @@ volume (releases.json, the `updates/<channel>/<arch>.json` manifests, `downloads
 without one is refused, and since 1.1.0 the `x64-setup` package must be the setup.exe. Tags:
 `v<version>` on the release commit.
 
-**Publishing 1.2.0 to the live site (after the operator has applied the 1.2.0 stack; 1.1.1 is
-already live):**
+**Publishing 1.2.0 to the live site (done 2026-12-06, after the 1.2.0 stack was applied):**
 
 ```sh
 scripts/publish-release.sh 1.2.0 --live          # x64-setup → setup.exe, x64 → portable.zip
