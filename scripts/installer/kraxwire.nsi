@@ -647,13 +647,11 @@ Function .onInstFailed
   SetErrorLevel 3
 FunctionEnd
 
+; Finish page "Start Kraxwire": open the window (the logon task would start it minimised to the
+; tray, which looks like nothing happened). The setup is elevated, and so is the app it starts, as
+; the logon task would start it.
 Function LaunchGui
-  nsExec::ExecToStack `"$SYSDIR\schtasks.exe" /Run /TN "${GUI_TASK}"`
-  Pop $0
-  Pop $1
-  ${If} $0 != 0
-    Exec '"$INSTDIR\kraxwire.exe"'
-  ${EndIf}
+  Exec '"$INSTDIR\kraxwire.exe"'
 FunctionEnd
 
 ; ------------------------------------------------------------------------------------- uninstall
