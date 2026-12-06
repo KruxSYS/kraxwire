@@ -136,7 +136,7 @@ impl SettingsView {
         });
         if let Some((n, err)) = self.notice.clone() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(n).color(if err { theme::DANGER } else { theme::ACCENT }));
+                ui.label(RichText::new(n).color(if err { theme::DANGER } else { theme::OK }));
                 if ui.small_button("\u{2715}").clicked() {
                     self.notice = None;
                 }

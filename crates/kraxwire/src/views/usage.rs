@@ -208,7 +208,7 @@ impl UsageView {
                                 } else if pct >= 75 {
                                     theme::WARN
                                 } else {
-                                    theme::ACCENT
+                                    theme::OK
                                 })
                                 .text(format!(
                                     "{} of {} ({pct}%)",

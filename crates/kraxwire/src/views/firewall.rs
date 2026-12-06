@@ -123,7 +123,7 @@ impl FirewallView {
                 ui.add_space(16.0);
                 let on = state.enabled;
                 let (txt, fill) = if on {
-                    ("FIREWALL ON", theme::ACCENT)
+                    ("FIREWALL ON", theme::OK)
                 } else {
                     ("FIREWALL OFF", theme::PANEL_HI)
                 };
@@ -761,7 +761,7 @@ fn status_text(
     let (t, c): (String, Color32) = if !enabled {
         ("Allowed (firewall off)".into(), theme::TEXT_DIM)
     } else if essential {
-        ("Allowed (essential)".into(), theme::ACCENT)
+        ("Allowed (essential)".into(), theme::OK)
     } else if mode == FirewallMode::BlockAll {
         ("Blocked (Block All)".into(), theme::DANGER)
     } else if inb == RuleAction::Block && outb == RuleAction::Block {
@@ -773,7 +773,7 @@ fn status_text(
     } else if mode == FirewallMode::AskToConnect && rule.is_none() {
         ("Ask".into(), theme::WARN)
     } else {
-        ("Allowed".into(), theme::ACCENT)
+        ("Allowed".into(), theme::OK)
     };
     let mut s = t;
     if let Some(r) = rule {

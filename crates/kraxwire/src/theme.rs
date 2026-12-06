@@ -1,97 +1,173 @@
-//! Kraxwire dark theme, fonts and small formatting helpers.
+//! Kraxwire's KruxSYS theme: colour tokens, fonts, the egui style, small paint helpers
+//! (corner brackets, focus ring, mono labels) and formatting helpers.
 //!
-//! Structure follows GlassWire's flat panels, top icon tabs and area graph; colours follow its
-//! semantics (incoming warm amber, outgoing teal, "on" green `#6AD68C`, blocked red). Exact
-//! values get tuned against reference screenshots once the GlassWire live run is possible.
+//! Every colour the GUI paints comes from the tokens below (a unit test checks that views,
+//! popups and the window shell use no literal colours). Sources: kruxsys.com's stylesheet
+//! (`.pipeline/analysis.md` §12) and the design spec `.pipeline/restyle-plan.md` §1, which also
+//! lists the WCAG contrast ratios (`scripts/brand/contrast.py`).
 
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle,
-    Visuals,
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect,
+    RichText, Shadow, Stroke, TextStyle, Visuals,
 };
 
-pub const BG: Color32 = Color32::from_rgb(0x16, 0x19, 0x20);
-pub const PANEL: Color32 = Color32::from_rgb(0x1e, 0x22, 0x2b);
-pub const PANEL_HI: Color32 = Color32::from_rgb(0x25, 0x2a, 0x35);
-pub const TOPBAR: Color32 = Color32::from_rgb(0x10, 0x13, 0x19);
-pub const LINE: Color32 = Color32::from_rgb(0x2c, 0x32, 0x3d);
-pub const GRID: Color32 = Color32::from_rgb(0x24, 0x29, 0x33);
-pub const TEXT: Color32 = Color32::from_rgb(0xd5, 0xd9, 0xe0);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(0x84, 0x8c, 0x99);
-/// Incoming traffic (warm amber, GlassWire's incoming colour family).
-pub const INCOMING: Color32 = Color32::from_rgb(0xf2, 0xb5, 0x3a);
-/// Outgoing traffic (teal).
-pub const OUTGOING: Color32 = Color32::from_rgb(0x3c, 0xc8, 0xd6);
-/// "On"/allowed accent (GlassWire `menu_on_fill` #6AD68C).
-pub const ACCENT: Color32 = Color32::from_rgb(0x6a, 0xd6, 0x8c);
-pub const DANGER: Color32 = Color32::from_rgb(0xf0, 0x5a, 0x5a);
-pub const WARN: Color32 = Color32::from_rgb(0xf0, 0xa0, 0x3c);
-pub const WARN_BG: Color32 = Color32::from_rgb(0x4a, 0x3a, 0x16);
+// ---- Surfaces ----
+/// Darkest surface: top bar, status bar, popups, input fields (site `--bg`).
+pub const TOPBAR: Color32 = Color32::from_rgb(0x07, 0x09, 0x0c);
+/// Window body background (site `--panel`, the logo tile).
+pub const BG: Color32 = Color32::from_rgb(0x0c, 0x10, 0x16);
+/// Cards and panes, always with a [`LINE`] border (site `--panel-2`).
+pub const PANEL: Color32 = Color32::from_rgb(0x11, 0x16, 0x20);
+/// Resting fill of controls; hovered list rows (site `--line`).
+pub const CONTROL: Color32 = Color32::from_rgb(0x1a, 0x21, 0x2c);
+/// Old name of [`CONTROL`].
+pub const PANEL_HI: Color32 = CONTROL;
+/// Selected rows and the active tab: cyan at 10 % over [`BG`]. Always with a cyan bar.
+pub const SELECTED: Color32 = Color32::from_rgb(0x0e, 0x24, 0x2c);
 
-/// Per-app series colours for app chips/icons (GlassWire has 12 numbered series colours).
+// ---- Lines ----
+/// Card and pane borders, row separators (site `--line`).
+pub const LINE: Color32 = Color32::from_rgb(0x1a, 0x21, 0x2c);
+/// Control borders, section rules; fill of hovered controls (site `--line-2`).
+/// Only [`TEXT`] on it, never [`TEXT_DIM`].
+pub const LINE_2: Color32 = Color32::from_rgb(0x2a, 0x34, 0x42);
+/// Graph grid lines.
+pub const GRID: Color32 = Color32::from_rgb(0x16, 0x1c, 0x26);
+
+// ---- Text ----
+pub const TEXT: Color32 = Color32::from_rgb(0xe8, 0xec, 0xf2);
+/// Long secondary text: descriptions, alert bodies (site `.prose p`).
+pub const TEXT_SOFT: Color32 = Color32::from_rgb(0xc9, 0xd1, 0xdd);
+/// Labels, secondary text, idle icons (site `--muted`).
+pub const TEXT_DIM: Color32 = Color32::from_rgb(0x8e, 0x9b, 0xb0);
+
+// ---- Brand accent ----
+/// The KruxSYS signal cyan: active marker, focus ring, brackets, primary buttons.
+/// Never a traffic or status colour.
+pub const ACCENT: Color32 = Color32::from_rgb(0x22, 0xd3, 0xee);
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x67, 0xe8, 0xf9);
+/// Faint cyan fill (site `--signal-dim` over [`BG`]); carries [`TEXT`] or [`ACCENT`].
+pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x0f, 0x2b, 0x34);
+/// Text and glyphs on cyan fills.
+pub const ON_ACCENT: Color32 = Color32::from_rgb(0x03, 0x10, 0x14);
+
+// ---- Traffic ----
+/// Incoming traffic (site `--amber`). Means incoming traffic and nothing else.
+pub const INCOMING: Color32 = Color32::from_rgb(0xff, 0xb5, 0x47);
+/// Outgoing traffic (violet: apart from the cyan accent and from amber).
+pub const OUTGOING: Color32 = Color32::from_rgb(0xa7, 0x8b, 0xfa);
+
+// ---- Status (always with a word or glyph, never colour alone) ----
+/// Allowed / on / running.
+pub const OK: Color32 = Color32::from_rgb(0x6f, 0xdc, 0x95);
+/// Blocked, errors, Block All, unsigned.
+pub const DANGER: Color32 = Color32::from_rgb(0xff, 0x8a, 0x80);
+/// Text on a [`DANGER`] fill.
+pub const ON_DANGER: Color32 = Color32::from_rgb(0x2a, 0x07, 0x16);
+/// Warnings: read-only, snoozed, recording paused, data plan nearing its limit.
+pub const WARN: Color32 = Color32::from_rgb(0xff, 0x9a, 0x52);
+/// Warning banner strip.
+pub const WARN_BG: Color32 = Color32::from_rgb(0x2b, 0x1d, 0x10);
+/// Badge fills: the tone at 14 % over [`BG`] (site `--signal-dim` / `--amber-dim` idea).
+pub const OK_DIM: Color32 = Color32::from_rgb(0x1a, 0x2d, 0x28);
+pub const DANGER_DIM: Color32 = Color32::from_rgb(0x2e, 0x21, 0x25);
+pub const WARN_DIM: Color32 = Color32::from_rgb(0x2e, 0x23, 0x1e);
+/// Tile of the Block All tray icon and danger-tinted surfaces.
+pub const DANGER_TILE: Color32 = Color32::from_rgb(0x2a, 0x0f, 0x12);
+/// Fully transparent (for invisible hit areas).
+pub const NONE: Color32 = Color32::TRANSPARENT;
+
+/// Per-app colours for letter chips (apps without an icon). None of them is the accent.
 pub const SERIES: [Color32; 12] = [
-    Color32::from_rgb(0xf2, 0xb5, 0x3a),
-    Color32::from_rgb(0x3c, 0xc8, 0xd6),
-    Color32::from_rgb(0xa3, 0x7c, 0xf0),
-    Color32::from_rgb(0x6a, 0xd6, 0x8c),
-    Color32::from_rgb(0xf0, 0x6e, 0x9a),
-    Color32::from_rgb(0x5b, 0x9b, 0xf0),
-    Color32::from_rgb(0xe8, 0xe0, 0x5a),
-    Color32::from_rgb(0xf0, 0x8a, 0x4b),
-    Color32::from_rgb(0x4b, 0xd6, 0xc0),
-    Color32::from_rgb(0xc0, 0x84, 0xd8),
-    Color32::from_rgb(0x9a, 0xc8, 0x4b),
-    Color32::from_rgb(0xd0, 0x9a, 0x6a),
+    Color32::from_rgb(0xff, 0xb5, 0x47),
+    Color32::from_rgb(0xa7, 0x8b, 0xfa),
+    Color32::from_rgb(0x6f, 0xdc, 0x95),
+    Color32::from_rgb(0xf4, 0x72, 0xb6),
+    Color32::from_rgb(0x60, 0xa5, 0xfa),
+    Color32::from_rgb(0xfa, 0xcc, 0x15),
+    Color32::from_rgb(0xfb, 0x92, 0x3c),
+    Color32::from_rgb(0x2d, 0xd4, 0xbf),
+    Color32::from_rgb(0xc0, 0x84, 0xfc),
+    Color32::from_rgb(0xa3, 0xe6, 0x35),
+    Color32::from_rgb(0xf8, 0x71, 0x71),
+    Color32::from_rgb(0x94, 0xa3, 0xb8),
 ];
 
-/// Font family for headers and the logo (Oswald).
-pub fn heading_family() -> FontFamily {
-    FontFamily::Name("heading".into())
+// ---- Shape ----
+/// Corner radius of controls (buttons, inputs, switches). Panels, cards, rows and badges are
+/// square (0), as on kruxsys.com.
+pub const RADIUS: u8 = 2;
+/// Height of every list row (graph filters, usage, firewall, alerts).
+pub const ROW_H: f32 = 40.0;
+/// Length of the cyan corner brackets on featured panels.
+pub const BRACKET: f32 = 10.0;
+
+// ---- Type ----
+/// Inter SemiBold: headings, the wordmark, app names, emphasised labels.
+pub fn semibold_family() -> FontFamily {
+    FontFamily::Name("semibold".into())
 }
-/// Condensed bold (numbers in lists and the graph axis).
-pub fn condensed_family() -> FontFamily {
-    FontFamily::Name("condensed".into())
-}
-/// Medium weight body text (selected tabs, emphasised labels).
-pub fn medium_family() -> FontFamily {
-    FontFamily::Name("medium".into())
+/// Cascadia Mono SemiBold: badges, tab indices, emphasised numbers.
+pub fn mono_strong_family() -> FontFamily {
+    FontFamily::Name("mono-strong".into())
 }
 
+/// Inter SemiBold.
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, semibold_family())
+}
+/// Cascadia Mono (numbers, axes, labels, status lines).
+pub fn mono(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Monospace)
+}
+/// Cascadia Mono SemiBold.
+pub fn mono_strong(size: f32) -> FontId {
+    FontId::new(size, mono_strong_family())
+}
+/// Headings (Inter SemiBold).
 pub fn heading(size: f32) -> FontId {
-    FontId::new(size, heading_family())
+    semibold(size)
 }
+/// Numbers in lists and the tab labels (Cascadia Mono SemiBold).
 pub fn condensed(size: f32) -> FontId {
-    FontId::new(size, condensed_family())
+    mono_strong(size)
 }
+/// Emphasised body text (Inter SemiBold).
 pub fn medium(size: f32) -> FontId {
-    FontId::new(size, medium_family())
+    semibold(size)
+}
+
+/// A technical label in the site's style: mono, upper case, tracked, muted.
+pub fn label(text: impl Into<String>) -> RichText {
+    RichText::new(text.into().to_uppercase())
+        .font(mono(11.0))
+        .extra_letter_spacing(1.2)
+        .color(TEXT_DIM)
 }
 
 fn font(name: &str, bytes: &'static [u8]) -> (String, Arc<FontData>) {
     (name.to_string(), Arc::new(FontData::from_static(bytes)))
 }
 
-/// Bundled fonts: Roboto (body), Roboto Medium, Roboto Condensed Bold, Oswald (headings) and a
-/// DejaVu Sans symbols subset as fallback for ↑ ↓ ● ⚠ ✕ ☰ (Roboto has none of them).
+/// Bundled fonts (assets/fonts/README.md): Inter for text, Cascadia Mono for numbers and
+/// labels, and a DejaVu Sans symbols subset as fallback for ↑ ↓ ● ⚠ ✕ ▾.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut f = FontDefinitions::default();
     for (n, d) in [
+        font("inter", include_bytes!("../assets/fonts/Inter-Regular.ttf")),
         font(
-            "roboto",
-            include_bytes!("../assets/fonts/Roboto-Regular.ttf"),
+            "inter-semibold",
+            include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
         ),
         font(
-            "roboto-medium",
-            include_bytes!("../assets/fonts/Roboto-Medium.ttf"),
+            "cascadia",
+            include_bytes!("../assets/fonts/CascadiaMono-Regular.ttf"),
         ),
         font(
-            "roboto-condensed",
-            include_bytes!("../assets/fonts/RobotoCondensed-Bold.ttf"),
-        ),
-        font(
-            "oswald",
-            include_bytes!("../assets/fonts/Oswald-Variable.ttf"),
+            "cascadia-semibold",
+            include_bytes!("../assets/fonts/CascadiaMono-SemiBold.ttf"),
         ),
         font(
             "symbols",
@@ -107,7 +183,7 @@ pub fn install_fonts(ctx: &egui::Context) {
             "egui-icons".to_string(),
         ]
     };
-    let mut prop = with_fallback("roboto");
+    let mut prop = with_fallback("inter");
     // keep egui's defaults as last resort
     prop.extend(
         f.families
@@ -116,13 +192,18 @@ pub fn install_fonts(ctx: &egui::Context) {
             .unwrap_or_default(),
     );
     f.families.insert(FontFamily::Proportional, prop);
-    f.families.insert(heading_family(), with_fallback("oswald"));
+    let mut mono = with_fallback("cascadia");
+    mono.extend(
+        f.families
+            .get(&FontFamily::Monospace)
+            .cloned()
+            .unwrap_or_default(),
+    );
+    f.families.insert(FontFamily::Monospace, mono);
     f.families
-        .insert(condensed_family(), with_fallback("roboto-condensed"));
+        .insert(semibold_family(), with_fallback("inter-semibold"));
     f.families
-        .insert(medium_family(), with_fallback("roboto-medium"));
-    let mono = f.families.entry(FontFamily::Monospace).or_default();
-    mono.push("symbols".into());
+        .insert(mono_strong_family(), with_fallback("cascadia-semibold"));
     ctx.set_fonts(f);
 }
 
@@ -132,26 +213,56 @@ pub fn apply(ctx: &egui::Context) {
     let mut v = Visuals::dark();
     v.panel_fill = BG;
     v.window_fill = PANEL;
-    v.extreme_bg_color = Color32::from_rgb(0x12, 0x15, 0x1b);
+    v.window_stroke = Stroke::new(1.0, LINE_2);
+    v.window_corner_radius = CornerRadius::ZERO;
+    v.menu_corner_radius = CornerRadius::ZERO;
+    v.window_shadow = Shadow::NONE;
+    v.popup_shadow = Shadow::NONE;
+    v.extreme_bg_color = TOPBAR;
     v.faint_bg_color = PANEL;
+    v.code.bg_color = PANEL;
     v.override_text_color = Some(TEXT);
-    v.selection.bg_fill = Color32::from_rgb(0x2a, 0x4d, 0x3a);
+    v.weak_text_color = Some(TEXT_DIM);
+    v.hyperlink_color = ACCENT;
+    v.warn_fg_color = WARN;
+    v.error_fg_color = DANGER;
+    v.selection.bg_fill = SELECTED;
     v.selection.stroke = Stroke::new(1.0, ACCENT);
-    v.hyperlink_color = OUTGOING;
-    v.window_stroke = Stroke::new(1.0, LINE);
-    let r = CornerRadius::same(3);
-    for w in [
-        &mut v.widgets.noninteractive,
-        &mut v.widgets.inactive,
-        &mut v.widgets.hovered,
-        &mut v.widgets.active,
+    v.text_cursor.stroke = Stroke::new(2.0, ACCENT);
+    v.grid.stripe_fill = Some(PANEL);
+    let w = &mut v.widgets;
+    w.noninteractive.bg_fill = BG;
+    w.noninteractive.weak_bg_fill = BG;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
+    w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_DIM);
+    w.inactive.bg_fill = CONTROL;
+    w.inactive.weak_bg_fill = CONTROL;
+    w.inactive.bg_stroke = Stroke::new(1.0, LINE_2);
+    w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
+    w.hovered.bg_fill = LINE_2;
+    w.hovered.weak_bg_fill = LINE_2;
+    w.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
+    w.hovered.fg_stroke = Stroke::new(1.5, TEXT);
+    // egui draws keyboard-focused widgets with the `active` visuals: the 2 px cyan stroke is
+    // the focus ring (site `:focus-visible`).
+    w.active.bg_fill = LINE_2;
+    w.active.weak_bg_fill = LINE_2;
+    w.active.bg_stroke = Stroke::new(2.0, ACCENT);
+    w.active.fg_stroke = Stroke::new(1.5, TEXT);
+    w.open.bg_fill = LINE_2;
+    w.open.weak_bg_fill = LINE_2;
+    w.open.bg_stroke = Stroke::new(1.0, LINE_2);
+    w.open.fg_stroke = Stroke::new(1.0, TEXT);
+    for wv in [
+        &mut w.noninteractive,
+        &mut w.inactive,
+        &mut w.hovered,
+        &mut w.active,
+        &mut w.open,
     ] {
-        w.corner_radius = r;
+        wv.corner_radius = CornerRadius::same(RADIUS);
+        wv.expansion = 0.0;
     }
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(0x26, 0x2b, 0x35);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x30, 0x36, 0x42);
-    v.widgets.active.weak_bg_fill = Color32::from_rgb(0x38, 0x3f, 0x4d);
     ctx.set_visuals(v);
     ctx.all_styles_mut(|s| {
         s.text_styles
@@ -160,13 +271,42 @@ pub fn apply(ctx: &egui::Context) {
             .insert(TextStyle::Button, FontId::proportional(14.0));
         s.text_styles
             .insert(TextStyle::Small, FontId::proportional(11.5));
-        s.text_styles.insert(TextStyle::Heading, heading(22.0));
+        s.text_styles.insert(TextStyle::Heading, semibold(20.0));
+        s.text_styles.insert(TextStyle::Monospace, mono(13.0));
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        s.spacing.button_padding = egui::vec2(10.0, 4.0);
+        s.spacing.button_padding = egui::vec2(10.0, 5.0);
+        s.spacing.scroll.bar_width = 8.0;
         // Rows (filters, alerts) are clickable as a whole; selectable label text would
         // swallow the click.
         s.interaction.selectable_labels = false;
     });
+}
+
+/// Cyan corner brackets on the top-left and bottom-right of `rect` (the KruxSYS panel motif).
+pub fn brackets(p: &egui::Painter, rect: Rect, c: Color32) {
+    let s = Stroke::new(1.0, c);
+    let (l, t, r, b) = (
+        rect.left() + 0.5,
+        rect.top() + 0.5,
+        rect.right() - 0.5,
+        rect.bottom() - 0.5,
+    );
+    p.line_segment([Pos2::new(l, t + BRACKET), Pos2::new(l, t)], s);
+    p.line_segment([Pos2::new(l, t), Pos2::new(l + BRACKET, t)], s);
+    p.line_segment([Pos2::new(r, b - BRACKET), Pos2::new(r, b)], s);
+    p.line_segment([Pos2::new(r, b), Pos2::new(r - BRACKET, b)], s);
+}
+
+/// The 2 px cyan keyboard-focus ring of custom-painted controls (site `:focus-visible`).
+pub fn focus_ring(ui: &egui::Ui, resp: &egui::Response) {
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            resp.rect.expand(2.0),
+            0,
+            Stroke::new(2.0, ACCENT),
+            egui::StrokeKind::Outside,
+        );
+    }
 }
 
 /// Colour for an app name (stable per name).
@@ -239,7 +379,7 @@ pub fn date_time(ts: i64) -> String {
     local(ts).format("%d %b %Y, %H:%M").to_string()
 }
 
-/// A round "chip" with the app's initial, the stand-in for app icons.
+/// A square chip with the app's initial, the stand-in for app icons.
 pub fn app_chip(ui: &mut egui::Ui, key: &str, size: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     if let Some(tex) = crate::icons::texture(ui.ctx(), key) {
@@ -253,11 +393,8 @@ pub fn app_chip(ui: &mut egui::Ui, key: &str, size: f32) {
     }
     let name = app_name(key);
     let c = app_color(&name);
-    ui.painter().rect_filled(
-        rect,
-        CornerRadius::same((size / 4.0) as u8),
-        c.gamma_multiply(0.85),
-    );
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS), c);
     let initial = name
         .chars()
         .next()
@@ -267,8 +404,8 @@ pub fn app_chip(ui: &mut egui::Ui, key: &str, size: f32) {
         rect.center(),
         egui::Align2::CENTER_CENTER,
         initial,
-        condensed(size * 0.6),
-        BG,
+        mono_strong(size * 0.55),
+        TOPBAR,
     );
 }
 
@@ -276,12 +413,9 @@ pub fn app_chip(ui: &mut egui::Ui, key: &str, size: f32) {
 /// never grows past the pane. Long values are ellipsized with the full text on hover; with
 /// `copy`, a Copy button sits at the right (paths, hashes).
 pub fn kv_row(ui: &mut egui::Ui, k: &str, v: &str, copy: bool) {
-    use egui::{Align, Layout, RichText};
+    use egui::{Align, Layout};
     ui.horizontal(|ui| {
-        ui.add_sized(
-            [86.0, 16.0],
-            egui::Label::new(RichText::new(k).small().color(TEXT_DIM)),
-        );
+        ui.add_sized([86.0, 16.0], egui::Label::new(label(k).size(10.5)));
         if copy {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui

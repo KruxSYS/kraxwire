@@ -321,7 +321,7 @@ impl KraxApp {
                         egui::Align2::CENTER_CENTER,
                         txt,
                         theme::condensed(10.5),
-                        Color32::WHITE,
+                        theme::ON_DANGER,
                     );
                 }
                 if resp.clicked() {
