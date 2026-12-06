@@ -32,6 +32,7 @@ else is using, and arm the **safety net** (step 0.3) first.
 | 20 | Rules and blocking survive a reboot | verified M12 |
 | 21 | Uninstall leaves no WFP objects | verified M12 (with and without -Purge) |
 | 22 | System monitors A7–A12 (DNS, proxy, ARP, adapters, RDP, firewall state) | A7, A8, A9, A12 verified M12; A10 needs an adapter plugged in/out; A11 needs a second machine |
+| 23 | Keyboard shortcuts and window sizes (restyle) | verified 2026-12-06 on the Windows VM (restyle M7) |
 
 ## 0. Preparation
 
@@ -162,7 +163,7 @@ Disarm-SafetyNet
 ```
 
 **Pass**: exit code 7 (couldn't connect) while blocked, 0 / HTTP 200 after unblocking, for both the
-GUI switch and kraxctl. The status column shows "Outgoing blocked" while blocked.
+GUI switch and kraxctl. The Status column shows the badge **BLOCKED OUT** (tooltip "Outgoing blocked") while blocked.
 
 ## 8. Blocked while the service is stopped
 
@@ -190,8 +191,9 @@ kraxctl mode ask
 
 9.1 Close the main window (it hides to the tray). Then `C:\KraxTest\curl_a.exe -s -o NUL --max-time 5 https://example.com`.
 **Pass**: exit code 7, and within about 2 s a **connection prompt** appears at the bottom right even though
-the main window is hidden. It shows "Outgoing Connection", `curl_a.exe` with its icon, the publisher, the
-path, "To example.com" (or the IP), IP:443, and Allow / Block / Ask later plus "Remember my choice".
+the main window is hidden. It shows "ASK / ↑ OUTGOING CONNECTION", `curl_a.exe` with its icon, the publisher
+(or an UNSIGNED badge), the path, "TO example.com" (or the IP), IP:443, and **Allow** / **Block** (same size, both
+outlined) with "Ask later" and the "Remember my choice" switch below.
 It has no taskbar button.
 
 9.2 Run `curl_b.exe` and `curl_c.exe` the same way. **Pass**: the prompt shows "1 of 3", and ‹ › switches
@@ -237,7 +239,11 @@ Resolve-DnsName example.com -DnsOnly | Select-Object -First 1                   
 ```
 
 From another machine, open a new remote session (RDP/SSH). **Pass**: it works. The tray icon turns red and the
-top bar shows "Firewall: Block All".
+top bar shows the red **BLOCK ALL** badge with "Mode: Block All".
+
+In the app, Block All always asks first (restyle, 2026-12-06): the top-bar **Mode** menu → Block All…, the
+Firewall page's mode switch, and tray Firewall ▸ Block All… all open the "Block all network traffic?"
+confirmation (the tray brings the window to the front with it). **Pass**: Cancel leaves the mode unchanged.
 
 ```powershell
 kraxctl mode click
@@ -327,9 +333,10 @@ each about 5–7 s (the default 5 s debounce plus detection) after the change.
 ## 15. Tray icon, menu and clicks
 
 **Pass for each**:
-- The icon is a green graph line. It shows a red dot with unread alerts, turns grey with the firewall off (`kraxctl firewall off`) and red in Block All. The tooltip names the mode and the unread count.
-- Right-click opens: Show/Hide Kraxwire, Firewall ▸ (On, Off, Click to Block, Ask to Connect, Block All; the current ones are ticked), Snooze alerts ▸ (1 hour … 1 month, Off), Pause recording, Settings…, Exit.
+- The icon is the Kraxwire mark (dark square, cyan corner brackets, K with a cyan trace). It shows a red LED with unread alerts, turns grey with the firewall off (`kraxctl firewall off`), red in Block All, and shows orange pause bars while recording is paused (and nothing is unread). The tooltip names the mode and the unread count.
+- Right-click opens: Show/Hide Kraxwire, Firewall ▸ (On, Off, Click to Block, Ask to Connect, Block All…; the current ones are ticked), Snooze alerts ▸ (1 hour … 1 month, Off), Pause recording, Settings…, Exit.
 - Firewall ▸ Ask to Connect switches the mode (top bar and `kraxctl status`). Switch back with Click to Block.
+- Firewall ▸ Block All… (also with the window minimised or hidden) brings the window to the front with the Block All confirmation open. Cancel: the mode stays as it was.
 - Pause recording: `kraxctl settings` shows `"incognito": true`, the graph stays live, and no new usage is stored during that time. Untick it again.
 - Settings… opens the Settings page.
 - Left-click the icon: the hidden window reappears. Closing the window (✕) hides it again; the process keeps running.
@@ -339,25 +346,34 @@ each about 5–7 s (the default 5 s debounce plus detection) after the change.
 ## 16. Renderer
 
 Start `kraxwire.exe` (wgpu with Direct3D 12, the default on Windows), then `kraxwire.exe --renderer glow`.
-**Pass**: both draw the full UI; the status bar names the renderer actually used. If one cannot start, the
+**Pass**: both draw the full UI; the renderer actually used is named in the status bar's tooltip (hover the build line on the right) and in Settings → 08 About. If one cannot start, the
 other is used instead (on the developer VM, without a GPU driver, glow fell back to "wgpu Dx12 – Microsoft
 Basic Render Driver").
 
 ## 17. Read-only GUI
 
 Exit the app (tray → Exit). Start a non-elevated copy: `runas /trustlevel:0x20000 "C:\Program Files\Kraxwire\kraxwire.exe"`.
-**Pass**: a yellow "Read-only" banner with **Restart as administrator**; Settings controls are disabled; firewall
-switches are refused with a message. With step 9's setup, the prompt shows "Restart as administrator" instead of the buttons.
+**Pass**: an orange "Read-only" banner with **Restart as administrator** (the top-bar Mode menu offers it too);
+Settings controls are disabled and show a READ-ONLY badge; firewall switches are disabled with the tooltip "Needs
+administrator rights". With step 9's setup, the prompt shows "Restart as administrator" instead of the buttons.
 
 ## 18. Start the service from the app
 
-`kraxwire-service stop`, then look at the app. **Pass**: "Service offline" and a "The Kraxwire service is not running"
-banner. Click **Start service** and confirm UAC. **Pass**: the service runs (`Get-Service KraxwireSvc`) and the banner disappears.
+`kraxwire-service stop`, then look at the app. **Pass**: the top bar shows **SERVICE OFFLINE** and the page shows
+"The Kraxwire service is not running" with a **Start service** button. Click it and confirm UAC. **Pass**: the
+service runs (`Get-Service KraxwireSvc`) and the page returns.
 
 ## 19. Start with Windows
 
 Settings → General → untick and tick **Start with Windows**, checking `Get-ScheduledTask 'Kraxwire GUI'` each time
 (gone / present). Sign out and back in. **Pass**: the app starts minimised to the tray, elevated (no Read-only banner when opened).
+
+## 23. Keyboard and look (restyle, 2026-12-06)
+
+In the app: **Ctrl+1 … Ctrl+4** open Graph, Usage, Firewall and Alerts; **Ctrl+,** opens Settings; **Esc** closes
+a dialog or menu, then the Alerts/Firewall detail pane, and leaves Settings for the previous tab. Every tab and icon
+button has a hover and focus state and a tooltip. Resize the window to its minimum (900×560) and maximise it.
+**Pass**: nothing is clipped or overlaps; the status bar stays at the bottom.
 
 ## 20. Reboot persistence
 

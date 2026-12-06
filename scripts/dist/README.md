@@ -3,7 +3,10 @@
 Kraxwire is a network monitor and per-app firewall for Windows 10/11 (x64), modelled on
 GlassWire: a live traffic graph, usage history, alerts, a firewall with Click to Block,
 Ask to Connect and Block All, and connection prompts. It runs fully locally: no account,
-no cloud, no telemetry.
+no cloud, no telemetry. Kraxwire is made by KruxSYS (https://kruxsys.com/).
+
+Keyboard: Ctrl+1 … Ctrl+4 open Graph, Usage, Firewall and Alerts, Ctrl+, opens Settings, and Esc closes a
+dialog, menu or detail pane. Switching to Block All always asks for confirmation first.
 
 | File | What it is |
 |---|---|

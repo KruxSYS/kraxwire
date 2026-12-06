@@ -1,6 +1,6 @@
 # Kraxwire
 
-A network monitor and firewall for Windows 10/11 (x64), modelled on GlassWire's behaviour and layout:
+*Kraxwire by KruxSYS.* A network monitor and firewall for Windows 10/11 (x64), modelled on GlassWire's behaviour and layout:
 real-time traffic graph, usage history, alerts and a per-app firewall with Click to block,
 Ask to connect and Block all modes. Driverless: it uses ETW, IP Helper and the WFP user-mode API only.
 
@@ -15,6 +15,15 @@ Plans and progress live outside the repo, in the pipeline notes (`.pipeline/plan
 | `crates/kraxwire-service` | `kraxwire-service.exe`, the Windows service `KraxwireSvc` (LocalSystem) + management CLI |
 | `crates/kraxctl` | `kraxctl.exe`, a CLI client for diagnostics and scripted tests |
 | `crates/kraxwire` | `kraxwire.exe`, the egui/eframe GUI (`--demo` runs without a service; `--renderer glow\|wgpu`) |
+
+## Look (KruxSYS brand)
+The GUI follows the KruxSYS design language (kruxsys.com):
+- dark navy surfaces (`#0c1016`) with thin square borders
+- one cyan accent (`#22d3ee`) and corner-bracket panels
+- Inter for text and Cascadia Mono for numbers, labels and status lines
+- amber incoming and violet outgoing traffic
+
+The theme lives in `crates/kraxwire/src/theme.rs` (tokens only; views use no literal colours, a unit test checks this). The mark, tray states and exe icon are SVG masters in `crates/kraxwire/assets/brand/` (`scripts/brand/make-icons.sh` regenerates the exports). Fonts and their licences are in `crates/kraxwire/assets/fonts/`, and `scripts/brand/contrast.py` prints the WCAG contrast table. Keyboard: Ctrl+1..4 tabs, Ctrl+, Settings, Esc closes dialogs and panes.
 
 ## Build
 ```sh
