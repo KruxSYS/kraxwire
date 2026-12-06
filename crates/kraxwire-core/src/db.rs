@@ -62,6 +62,16 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
     r#"
 UPDATE apps SET sha256 = NULL WHERE publisher IS NULL AND sha256 IS NOT NULL;
 "#,
+    // 0.1.1: DNS answers from the ETW stream carry IPv4 as `::ffff:a.b.c.d`; before the fix
+    // their names were stored under that key, which no traffic row uses. Copy each such name to
+    // the plain IPv4 host row that has none.
+    r#"
+UPDATE hosts SET
+    hostname = (SELECT m.hostname FROM hosts m WHERE m.ip = '::ffff:' || hosts.ip),
+    name_source = 'dns'
+WHERE hostname IS NULL AND ip NOT LIKE '%:%' AND EXISTS (
+    SELECT 1 FROM hosts m WHERE m.ip = '::ffff:' || hosts.ip AND m.hostname IS NOT NULL);
+"#,
 ];
 
 fn tier_table(t: Tier) -> &'static str {
@@ -285,6 +295,25 @@ impl Db {
             params![ip, hostname, source, now],
         )?;
         Ok(())
+    }
+
+    /// Store a DNS answer: every returned address gets the queried name (upsert, so a host
+    /// row created earlier by traffic is back-filled; labels are read at query time).
+    /// Addresses are stored canonical, the same keys the traffic rows use. Returns the number
+    /// of names written.
+    pub fn store_dns_answer(
+        &mut self,
+        answer: &crate::model::DnsAnswer,
+        now: i64,
+    ) -> DbResult<usize> {
+        let name = answer.name.trim_end_matches('.').to_ascii_lowercase();
+        if name.is_empty() {
+            return Ok(0);
+        }
+        for ip in &answer.ips {
+            self.set_hostname(&ip.to_canonical().to_string(), &name, "dns", now)?;
+        }
+        Ok(answer.ips.len())
     }
 
     pub fn hostname(&self, ip: &str) -> DbResult<Option<String>> {
@@ -1118,6 +1147,84 @@ mod tests {
         // a range inside the minute tier only
         let recent = db.fetch_rows(now - DAY, now).unwrap();
         assert_eq!(recent.len(), 24);
+    }
+
+    /// Reproduces the fresh-install failure on the VM: the traffic is stored before the DNS
+    /// answer is processed, and the answer arrives in the ETW stream's mapped form. The name
+    /// must still end up in the hosts table and in the usage grouped by host.
+    #[test]
+    fn g5_u2_dns_answer_after_the_traffic_names_the_host() {
+        use crate::capture::parse_dns_results;
+        use crate::model::DnsAnswer;
+        let mut db = Db::open_in_memory().unwrap();
+        // 1. traffic first (host row created with the IP only)
+        let rows = vec![Row {
+            ts: T0,
+            key: key(
+                r"c:\windows\system32\curl.exe",
+                "209.51.188.116",
+                Proto::Tcp,
+                443,
+            ),
+            bytes_in: 48_000,
+            bytes_out: 650,
+        }];
+        db.add_traffic(&rows, T0).unwrap();
+        assert_eq!(db.hostname("209.51.188.116").unwrap(), None);
+        // 2. the DNS answer later, as the VM's ETW stream delivers it
+        let answer = DnsAnswer {
+            name: "www.gnu.org".into(),
+            ips: parse_dns_results("type: 5 wildebeest.gnu.org;::ffff:209.51.188.116;"),
+        };
+        assert_eq!(db.store_dns_answer(&answer, T0 + 5).unwrap(), 1);
+        assert_eq!(
+            db.hostname("209.51.188.116").unwrap().as_deref(),
+            Some("www.gnu.org")
+        );
+        let r = db
+            .usage(&UsageQuery {
+                from: T0,
+                to: T0 + HOUR,
+                group: UsageGroup::Host,
+                direction: DirFilter::Both,
+                net: NetFilter::Both,
+                app: None,
+            })
+            .unwrap();
+        assert_eq!(r.entries[0].key, "209.51.188.116");
+        assert_eq!(r.entries[0].label.as_deref(), Some("www.gnu.org"));
+    }
+
+    /// Migration 3: names stored under `::ffff:` keys by 0.1.0 move to the IPv4 host rows.
+    #[test]
+    fn migration_3_moves_mapped_host_names_to_ipv4_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v2.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.execute_batch(MIGRATIONS[1]).unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            conn.execute_batch(
+                "INSERT INTO hosts (ip, hostname, name_source) VALUES
+                   ('209.51.188.116', NULL, NULL),
+                   ('::ffff:209.51.188.116', 'www.gnu.org', 'dns'),
+                   ('1.1.1.1', 'one.one.one.one', 'dns'),
+                   ('::ffff:1.1.1.1', 'other.example', 'dns');",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), MIGRATIONS.len() as i64);
+        assert_eq!(
+            db.hostname("209.51.188.116").unwrap().as_deref(),
+            Some("www.gnu.org")
+        );
+        assert_eq!(
+            db.hostname("1.1.1.1").unwrap().as_deref(),
+            Some("one.one.one.one"),
+            "an existing name is kept"
+        );
     }
 
     #[test]

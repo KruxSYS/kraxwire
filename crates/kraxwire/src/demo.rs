@@ -483,6 +483,7 @@ impl DemoService {
                 mode: self.rules.state().mode,
                 capture: "demo (synthetic traffic)".into(),
                 firewall: format!("demo ({} filters)", self.rules.desired_filters().len()),
+                dns: None,
             }),
             Request::GetGraph { scale, filter, end } => {
                 let end = end.unwrap_or(now - 1);

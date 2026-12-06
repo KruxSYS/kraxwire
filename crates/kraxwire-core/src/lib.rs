@@ -11,6 +11,7 @@ pub mod capture;
 pub mod clock;
 pub mod dataplan;
 pub mod db;
+pub mod dnsdiag;
 pub mod ipc;
 pub mod model;
 pub mod monitors;

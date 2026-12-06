@@ -18,6 +18,7 @@ use ferrisetw::schema_locator::SchemaLocator;
 use ferrisetw::trace::{TraceProperties, TraceTrait, UserTrace};
 use ferrisetw::EventRecord;
 use kraxwire_core::capture::{net_event_kind, parse_dns_results, NetEvent};
+use kraxwire_core::dnsdiag;
 use kraxwire_core::model::DnsAnswer;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::WIN32_ERROR;
@@ -133,21 +134,52 @@ fn provider_dns(tx: Sender<CaptureMsg>) -> Provider {
         .add_callback(
             move |record: &EventRecord, schema_locator: &SchemaLocator| {
                 let id = record.event_id();
+                dnsdiag::event(id);
                 if id != 3006 && id != 3008 {
                     return;
                 }
                 let Ok(schema) = schema_locator.event_schema(record) else {
+                    dnsdiag::inc(&dnsdiag::c::SCHEMA_FAILURES);
                     return;
                 };
                 let parser = Parser::create(record, &schema);
-                let Ok(name) = parser.try_parse::<String>("QueryName") else {
-                    return;
+                let name = match parser.try_parse::<String>("QueryName") {
+                    Ok(n) => n,
+                    Err(e) => {
+                        dnsdiag::inc(&dnsdiag::c::QUERY_NAME_FAILURES);
+                        if dnsdiag::debug_enabled() {
+                            log::info!("dns-debug {id}: QueryName unreadable: {e:?}");
+                        }
+                        return;
+                    }
                 };
-                let results: String = parser.try_parse("QueryResults").unwrap_or_default();
+                // 3006 (query started) has no results; only 3008 (completed) is an answer.
+                let results: String = match parser.try_parse("QueryResults") {
+                    Ok(r) => r,
+                    Err(e) => {
+                        if id == 3008 {
+                            dnsdiag::inc(&dnsdiag::c::QUERY_RESULTS_MISSING);
+                            if dnsdiag::debug_enabled() {
+                                log::info!("dns-debug {id} {name}: QueryResults unreadable: {e:?}");
+                            }
+                        }
+                        String::new()
+                    }
+                };
+                if id == 3008 {
+                    dnsdiag::answer_sample(format!("{name} -> [{results}]"));
+                }
+                if dnsdiag::debug_enabled() {
+                    log::info!("dns-debug {id} {name} -> [{results}]");
+                }
                 let ips = parse_dns_results(&results);
                 if ips.is_empty() {
+                    if id == 3008 {
+                        dnsdiag::inc(&dnsdiag::c::RESULTS_EMPTY);
+                    }
                     return;
                 }
+                dnsdiag::inc(&dnsdiag::c::ANSWERS_SENT);
                 let _ = tx.send(CaptureMsg::Dns(DnsAnswer { name, ips }));
             },
         )

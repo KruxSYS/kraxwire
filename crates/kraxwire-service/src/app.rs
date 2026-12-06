@@ -25,6 +25,7 @@ use kraxwire_core::capture::{Capture, ProcCache};
 use kraxwire_core::clock::{SharedClock, SystemClock};
 use kraxwire_core::dataplan::period_bounds;
 use kraxwire_core::db::Db;
+use kraxwire_core::dnsdiag;
 use kraxwire_core::ipc::{
     read_frame, write_frame, ClientMsg, Connection, ErrorCode, Event, FirewallMode, Handler,
     IpcError, PipeKind, Request, Response, ServerMsg, ServerSession, Settings, Status, Topic,
@@ -126,6 +127,8 @@ struct Inner {
     fw: Option<Wfp>,
     fw_status: String,
     last_expire_ts: i64,
+    /// Remote hosts already classified for the DNS diagnostics (named or not).
+    dns_checked: std::collections::HashSet<String>,
     /// Detects the wall clock going back (see [`on_clock_back`]).
     clock_watch: kraxwire_core::clock::ClockWatch,
 }
@@ -235,6 +238,7 @@ impl App {
                 fw_status: "starting".into(),
                 last_expire_ts: 0,
                 clock_watch: Default::default(),
+                dns_checked: Default::default(),
             }),
             subs: Mutex::new(Vec::new()),
             next_sub: AtomicU64::new(1),
@@ -830,13 +834,20 @@ fn capture_loop(shared: Arc<Shared>, rx: Receiver<CaptureMsg>) {
                 inner.proc_cache.forget(pid);
             }
             CaptureMsg::Dns(answer) => {
+                dnsdiag::inc(&dnsdiag::c::SERVICE_ANSWERS);
                 inner.capture.on_dns(&answer);
-                for ip in &answer.ips {
-                    if let Err(e) = inner
-                        .db
-                        .set_hostname(&ip.to_string(), &answer.name, "dns", now)
-                    {
-                        log::warn!("storing DNS name for {ip} failed: {e}");
+                kraxwire_core::dnsdiag::c::CACHE_INSERTS.fetch_add(
+                    answer.ips.len() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                match inner.db.store_dns_answer(&answer, now) {
+                    Ok(n) => {
+                        kraxwire_core::dnsdiag::c::DB_WRITES
+                            .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    Err(e) => {
+                        dnsdiag::inc(&dnsdiag::c::DB_WRITE_FAILURES);
+                        log::warn!("storing DNS name for {} failed: {e}", answer.name);
                     }
                 }
             }
@@ -873,6 +884,32 @@ fn tick_loop(shared: Arc<Shared>) {
                 rows.clear();
             }
             if !rows.is_empty() {
+                // Host-name diagnostics: is each new remote host named when its traffic is
+                // first stored? (in-memory DNS cache or an earlier name in the DB)
+                for r in &rows {
+                    let host = r.key.host.as_str();
+                    if inner.dns_checked.contains(host)
+                        || kraxwire_core::netclass::classify_str(host)
+                            == kraxwire_core::netclass::NetClass::Loopback
+                        || host == "0.0.0.0"
+                    {
+                        continue;
+                    }
+                    let named = host
+                        .parse()
+                        .ok()
+                        .and_then(|ip| inner.capture.dns().get(ip).map(str::to_string))
+                        .or_else(|| inner.db.hostname(host).ok().flatten())
+                        .is_some();
+                    if named {
+                        dnsdiag::inc(&dnsdiag::c::LOOKUP_HITS);
+                    } else {
+                        dnsdiag::inc(&dnsdiag::c::LOOKUP_MISSES);
+                        dnsdiag::miss_sample(host);
+                    }
+                    let host = host.to_string();
+                    inner.dns_checked.insert(host);
+                }
                 // Per app, the remote that best describes "connected to": the busiest
                 // non-loopback host (curl, for one, also talks to itself over loopback).
                 let mut best: HashMap<&str, (bool, u64, &str)> = HashMap::new();
@@ -1216,6 +1253,7 @@ impl Handler for SvcHandler {
                     mode,
                     capture,
                     firewall,
+                    dns: Some(kraxwire_core::dnsdiag::snapshot()),
                 }))
             }
             Request::GetGraph { scale, filter, end } => {

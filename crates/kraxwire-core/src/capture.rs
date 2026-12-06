@@ -28,9 +28,11 @@ impl NetEvent {
     pub fn row_key(&self, app: String) -> RowKey {
         RowKey {
             app,
+            // Canonical form: an IPv4-mapped IPv6 address (dual-stack socket) is keyed as
+            // the IPv4 address, the same key the DNS answers use.
             host: self
                 .remote
-                .map(|ip| ip.to_string())
+                .map(|ip| ip.to_canonical().to_string())
                 .unwrap_or_else(|| "0.0.0.0".into()),
             proto: self.proto,
             rport: self.remote_port,
@@ -51,14 +53,20 @@ pub fn net_event_kind(id: u16) -> Option<(Proto, Direction)> {
     })
 }
 
-/// Parse the DNS-Client `QueryResults` string ("1.2.3.4;2606:...;") into addresses.
+/// Parse the DNS-Client `QueryResults` string into addresses.
+///
+/// In the real-time ETW stream Windows writes IPv4 answers as IPv4-mapped IPv6 and includes
+/// CNAME entries, e.g. `type: 5 pki-goog.l.google.com;::ffff:142.250.151.94;` (seen on the
+/// Windows 11 VM; the event *log* renders the same field as plain `142.250.151.94;`).
+/// Addresses are returned canonical (`::ffff:a.b.c.d` → `a.b.c.d`) so they match the IPv4
+/// keys of the traffic rows; CNAME entries are skipped.
 pub fn parse_dns_results(s: &str) -> Vec<IpAddr> {
     s.split([';', ','])
         .filter_map(|part| {
             let part = part.trim().trim_end_matches('\0');
             // Scoped IPv6 literals ("fe80::1%12") are not routable here; drop the scope.
             let part = part.split('%').next().unwrap_or(part);
-            part.parse().ok()
+            part.parse::<IpAddr>().ok().map(|ip| ip.to_canonical())
         })
         .collect()
 }
@@ -82,11 +90,13 @@ impl DnsCache {
             return;
         }
         for ip in ips {
-            self.by_ip.entry(ip).or_insert_with(|| name.clone());
+            self.by_ip
+                .entry(ip.to_canonical())
+                .or_insert_with(|| name.clone());
         }
     }
     pub fn get(&self, ip: IpAddr) -> Option<&str> {
-        self.by_ip.get(&ip).map(String::as_str)
+        self.by_ip.get(&ip.to_canonical()).map(String::as_str)
     }
     pub fn len(&self) -> usize {
         self.by_ip.len()
@@ -532,6 +542,43 @@ mod tests {
         assert!(got.contains(&"2606:2800:220:1:248:1893:25c8:1946".parse().unwrap()));
         assert_eq!(parse_dns_results(""), Vec::<IpAddr>::new());
         assert_eq!(parse_dns_results("not-an-ip;fe80::1%12").len(), 1);
+    }
+
+    /// The real-time ETW format seen on the Windows 11 VM: IPv4 answers as IPv4-mapped IPv6
+    /// plus CNAME entries. They must come back as plain IPv4, the traffic rows' key.
+    #[test]
+    fn dns_results_from_the_etw_stream_are_canonical_ipv4() {
+        let got = parse_dns_results(
+            "type: 5 e5.i.lencr.org.edgekey.net;type: 5 e192961.dscx.akamaiedge.net;\
+             ::ffff:2.22.228.49;::ffff:2.22.228.34;",
+        );
+        let want: Vec<IpAddr> = vec![
+            "2.22.228.49".parse().unwrap(),
+            "2.22.228.34".parse().unwrap(),
+        ];
+        assert_eq!(got, want);
+        // a real IPv6 answer stays IPv6
+        assert_eq!(
+            parse_dns_results("2606:4700::6812:1a88;")[0].to_string(),
+            "2606:4700::6812:1a88"
+        );
+        // and a dual-stack socket's mapped remote address keys the row as IPv4
+        let ev = NetEvent {
+            ts: 0,
+            pid: 1,
+            proto: Proto::Tcp,
+            direction: Direction::In,
+            remote: Some("::ffff:2.22.228.49".parse().unwrap()),
+            remote_port: 443,
+            size: 1,
+        };
+        assert_eq!(ev.row_key("a".into()).host, "2.22.228.49");
+        let mut cache = DnsCache::default();
+        cache.insert("Example.org.", ["::ffff:2.22.228.49".parse().unwrap()]);
+        assert_eq!(
+            cache.get("2.22.228.49".parse().unwrap()),
+            Some("example.org")
+        );
     }
 
     #[test]

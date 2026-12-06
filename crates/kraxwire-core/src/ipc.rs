@@ -209,6 +209,9 @@ pub struct Status {
     /// Firewall backend state ("wfp (N filters)" or why it is unavailable).
     #[serde(default)]
     pub firewall: String,
+    /// Host-name path counters (see [`crate::dnsdiag`]); absent from older services.
+    #[serde(default)]
+    pub dns: Option<crate::dnsdiag::DnsDiag>,
 }
 
 /// Service → client response payload.
@@ -617,6 +620,7 @@ mod tests {
                     mode: FirewallMode::ClickToBlock,
                     capture: "test".into(),
                     firewall: String::new(),
+                    dns: None,
                 })),
                 _ => Ok(Response::Ok),
             }
@@ -791,6 +795,13 @@ mod tests {
                 mode: FirewallMode::AskToConnect,
                 capture: "etw".into(),
                 firewall: String::new(),
+                // a populated map: integer-like keys inside the tagged enum must round-trip
+                dns: Some(crate::dnsdiag::DnsDiag {
+                    etw_events: 3,
+                    by_event_id: [("1001".to_string(), 2), ("3008".to_string(), 1)].into(),
+                    recent_answers: vec!["3008 example.com -> [93.184.216.34;]".into()],
+                    ..Default::default()
+                }),
             }),
             Response::Ok,
             Response::Graph {
