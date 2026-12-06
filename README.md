@@ -29,7 +29,12 @@ Click to block and Block all modes. Driverless: it uses ETW, IP Helper and the W
 - Fixed: tab and filter switches render at once (they lagged up to ~1 s); the firewall search keeps
   focus while typing; closing a toast marks its alert read; Settings → Revert works.
 
-The product (service, GUI, kraxctl) is verified end-to-end on a real Windows VM. It ships as one
+1.2.0 on the Windows 11 VM: silent upgrade 1.0.1 → 1.1.1 → 1.2.0 keeping the stored mode, the
+new window, update check against the staging stack, delete app, and the startup gate's
+stop/start lifecycle (`scripts/vm/v120/`). That run also found and fixed a crash at every service
+stop (present since 1.0). **1.2.0 is staged and proposed; publishing it live waits for the
+operator's Apply** (commands under Releases). The product (service, GUI, kraxctl) is verified
+end-to-end on a real Windows VM. It ships as one
 installer exe (`Kraxwire-<ver>-setup.exe`) with a single-exe updater (`kraxwire-update.exe`), next to
 the website and release server (https://kraxwire.kruxsys.com). How the firewall works (WFP layers,
 weights, Ask to connect, limitations): `site/pages/docs.html#how-it-works`.

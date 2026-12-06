@@ -1,0 +1,1 @@
+Get-CimInstance Win32_Process | Where-Object { $_.Name -eq "kraxwire.exe" -and $_.ExecutablePath -like "C:\kraxwire-v120\*" } | ForEach-Object { Invoke-CimMethod -InputObject $_ -MethodName Terminate | Out-Null; "killed " + $_.ProcessId + " " + $_.ExecutablePath }
