@@ -210,6 +210,18 @@ pub enum FilterKind {
     AppBlock,
     AppPermit,
     AskCatchAll,
+    /// Startup gate (1.2.0): permit loopback.
+    GateLoopback,
+    /// Startup gate: permit DNS (remote port 53).
+    GateDns,
+    /// Startup gate: permit DHCP / DHCPv6 (UDP, remote port 67 or 547).
+    GateDhcp,
+    /// Startup gate: permit local remotes (when "Allow all local connections" is on).
+    GateLocal,
+    /// Startup gate: permit an essential app, System or Kraxwire itself (not at boot time).
+    GateApp,
+    /// Startup gate: block everything else.
+    GateBlock,
 }
 
 impl FilterKind {
@@ -222,6 +234,13 @@ impl FilterKind {
             FilterKind::AppBlock => 10,
             FilterKind::AppPermit => 9,
             FilterKind::AskCatchAll => 1,
+            FilterKind::GateLoopback
+            | FilterKind::GateDns
+            | FilterKind::GateDhcp
+            | FilterKind::GateLocal
+            | FilterKind::GateApp => 14,
+            // Above every per-app permit (9) and the Ask catch-all; below the gate's permits.
+            FilterKind::GateBlock => 13,
         }
     }
     pub fn action(self) -> FilterAction {
@@ -229,10 +248,16 @@ impl FilterKind {
             FilterKind::LoopbackPermit
             | FilterKind::LocalPermit
             | FilterKind::EssentialPermit
-            | FilterKind::AppPermit => FilterAction::Permit,
-            FilterKind::BlockAllCatchAll | FilterKind::AppBlock | FilterKind::AskCatchAll => {
-                FilterAction::Block
-            }
+            | FilterKind::AppPermit
+            | FilterKind::GateLoopback
+            | FilterKind::GateDns
+            | FilterKind::GateDhcp
+            | FilterKind::GateLocal
+            | FilterKind::GateApp => FilterAction::Permit,
+            FilterKind::BlockAllCatchAll
+            | FilterKind::AppBlock
+            | FilterKind::AskCatchAll
+            | FilterKind::GateBlock => FilterAction::Block,
         }
     }
 }
@@ -247,6 +272,10 @@ pub struct FilterSpec {
     pub app: Option<String>,
     pub weight: u8,
     pub action: FilterAction,
+    /// A boot-time filter (`FWPM_FILTER_FLAG_BOOTTIME`): enforced from TCP/IP start until BFE
+    /// starts, instead of persistent (startup gate).
+    #[serde(default)]
+    pub boot: bool,
 }
 
 impl FilterSpec {
@@ -259,8 +288,53 @@ impl FilterSpec {
             app: app.map(str::to_owned),
             weight: kind.weight(),
             action: kind.action(),
+            boot: false,
         }
     }
+
+    /// The boot-time twin of a gate filter (its own key).
+    pub fn boot(kind: FilterKind, layer: Layer) -> FilterSpec {
+        let name = format!("{kind:?}||{layer:?}|boot");
+        FilterSpec {
+            key: Uuid::new_v5(&FILTER_NAMESPACE, name.as_bytes()),
+            boot: true,
+            ..FilterSpec::new(kind, layer, None)
+        }
+    }
+
+    /// Part of the startup gate?
+    pub fn is_gate(&self) -> bool {
+        matches!(
+            self.kind,
+            FilterKind::GateLoopback
+                | FilterKind::GateDns
+                | FilterKind::GateDhcp
+                | FilterKind::GateLocal
+                | FilterKind::GateApp
+                | FilterKind::GateBlock
+        )
+    }
+}
+
+/// Every filter key the startup gate can use without an app condition (boot-time and
+/// persistent), so cleanup can delete them by key even if they were added without the
+/// Kraxwire provider.
+pub fn gate_net_keys() -> Vec<Uuid> {
+    let kinds = [
+        FilterKind::GateLoopback,
+        FilterKind::GateDns,
+        FilterKind::GateDhcp,
+        FilterKind::GateLocal,
+        FilterKind::GateBlock,
+    ];
+    let mut v = Vec::new();
+    for k in kinds {
+        for l in Layer::ALL {
+            v.push(FilterSpec::new(k, l, None).key);
+            v.push(FilterSpec::boot(k, l).key);
+        }
+    }
+    v
 }
 
 /// Minimal change from the installed set to the desired set.
@@ -318,6 +392,11 @@ pub struct RulesEngine {
     temp_seen: BTreeSet<String>,
     /// Settings → "Allow all local connections" (not part of the stored firewall state).
     allow_local: bool,
+    /// Settings → "Block connections at startup until Kraxwire is ready".
+    gate_enabled: bool,
+    /// The persistent part of the startup gate is wanted now: from service start until the
+    /// rules are reconciled ("ready"), and again when the service stops.
+    gate_armed: bool,
 }
 
 /// A temporary Ask answer whose app is not running ends after this long even if the app was
@@ -340,6 +419,8 @@ impl RulesEngine {
             self_paths,
             temp_seen: BTreeSet::new(),
             allow_local: false,
+            gate_enabled: false,
+            gate_armed: false,
         };
         e.state.essentials = e.state.essentials.iter().map(|p| app_key(p)).collect();
         e
@@ -382,6 +463,65 @@ impl RulesEngine {
 
     pub fn allow_local(&self) -> bool {
         self.allow_local
+    }
+
+    /// The startup gate setting. While on, its boot-time filters are always installed (they
+    /// only act before BFE starts); the persistent part follows [`Self::set_gate_armed`].
+    pub fn set_gate_enabled(&mut self, on: bool) {
+        self.gate_enabled = on;
+    }
+
+    pub fn gate_enabled(&self) -> bool {
+        self.gate_enabled
+    }
+
+    /// Arm (service start, stop, shutdown, setting turned on) or disarm (service ready) the
+    /// persistent part of the startup gate.
+    pub fn set_gate_armed(&mut self, armed: bool) {
+        self.gate_armed = armed;
+    }
+
+    pub fn gate_armed(&self) -> bool {
+        self.gate_armed
+    }
+
+    /// The startup gate's filters: per layer, permits for loopback, DNS, DHCP and (if allowed)
+    /// local remotes, and a block for everything else; the persistent set (`boot == false`)
+    /// also permits the essentials, System and Kraxwire's own executables. The boot-time set
+    /// has no app conditions (it acts before BFE runs).
+    pub fn gate_filters(&self, boot: bool) -> Vec<FilterSpec> {
+        let mut out = Vec::new();
+        let mut kinds = vec![
+            FilterKind::GateLoopback,
+            FilterKind::GateDns,
+            FilterKind::GateDhcp,
+        ];
+        if self.allow_local {
+            kinds.push(FilterKind::GateLocal);
+        }
+        kinds.push(FilterKind::GateBlock);
+        for l in Layer::ALL {
+            for k in &kinds {
+                out.push(if boot {
+                    FilterSpec::boot(*k, l)
+                } else {
+                    FilterSpec::new(*k, l, None)
+                });
+            }
+        }
+        if !boot {
+            let system = SYSTEM_APP.to_string();
+            let mut apps: BTreeSet<&String> = self.state.essentials.iter().collect();
+            apps.extend(self.self_paths.iter());
+            apps.insert(&system);
+            for app in apps {
+                for l in Layer::ALL {
+                    out.push(FilterSpec::new(FilterKind::GateApp, l, Some(app)));
+                }
+            }
+        }
+        out.sort();
+        out
     }
 
     pub fn set_essentials(&mut self, paths: &[String]) {
@@ -597,6 +737,12 @@ impl RulesEngine {
         if !self.state.enabled {
             return out;
         }
+        if self.gate_enabled {
+            out.extend(self.gate_filters(true));
+            if self.gate_armed {
+                out.extend(self.gate_filters(false));
+            }
+        }
         for l in Layer::ALL {
             out.push(FilterSpec::new(FilterKind::LoopbackPermit, l, None));
             if self.allow_local {
@@ -769,6 +915,89 @@ mod tests {
             e.desired_filters().is_empty(),
             "firewall off: no filters at all"
         );
+    }
+
+    #[test]
+    fn v120_startup_gate_spec_list() {
+        let (mut e, _) = engine();
+        let count = |f: &[FilterSpec], k: FilterKind, boot: bool| {
+            f.iter().filter(|x| x.kind == k && x.boot == boot).count()
+        };
+        // Boot-time set: loopback, DNS, DHCP and a block per layer, no app conditions.
+        let boot = e.gate_filters(true);
+        assert_eq!(boot.len(), 4 * 4);
+        assert!(boot
+            .iter()
+            .all(|f| f.boot && f.app.is_none() && f.is_gate()));
+        for k in [
+            FilterKind::GateLoopback,
+            FilterKind::GateDns,
+            FilterKind::GateDhcp,
+            FilterKind::GateBlock,
+        ] {
+            assert_eq!(count(&boot, k, true), 4, "{k:?}");
+        }
+        // Persistent set: the same nets plus essentials, System and Kraxwire itself.
+        let pers = e.gate_filters(false);
+        assert!(pers.iter().all(|f| !f.boot && f.is_gate()));
+        let apps: BTreeSet<String> = pers.iter().filter_map(|f| f.app.clone()).collect();
+        let want: BTreeSet<String> = [
+            SYSTEM_APP.to_string(),
+            app_key(r"%systemroot%\system32\svchost.exe"),
+            app_key(SVC),
+        ]
+        .into();
+        assert_eq!(apps, want);
+        assert_eq!(count(&pers, FilterKind::GateApp, false), 4 * want.len());
+        // Boot and persistent twins never share a key.
+        let keys: BTreeSet<Uuid> = boot.iter().chain(&pers).map(|f| f.key).collect();
+        assert_eq!(keys.len(), boot.len() + pers.len());
+        // Weights: the gate's permits beat its block, which beats every per-app permit and
+        // the Ask catch-all.
+        assert!(pers
+            .iter()
+            .filter(|f| f.action == FilterAction::Permit)
+            .all(|f| f.weight == 14));
+        assert_eq!(FilterKind::GateBlock.weight(), 13);
+        assert!(FilterKind::GateBlock.weight() > FilterKind::AppPermit.weight());
+        // Allow local adds GateLocal to both sets.
+        e.set_allow_local(true);
+        assert_eq!(count(&e.gate_filters(true), FilterKind::GateLocal, true), 4);
+        assert_eq!(
+            count(&e.gate_filters(false), FilterKind::GateLocal, false),
+            4
+        );
+        e.set_allow_local(false);
+        // In the desired set: nothing while off; boot set while on; persistent set too while armed.
+        let gate_in = |e: &RulesEngine| {
+            let d = e.desired_filters();
+            (
+                d.iter().filter(|f| f.is_gate() && f.boot).count(),
+                d.iter().filter(|f| f.is_gate() && !f.boot).count(),
+            )
+        };
+        assert_eq!(gate_in(&e), (0, 0));
+        e.set_gate_armed(true);
+        assert_eq!(gate_in(&e), (0, 0), "armed but the setting is off");
+        e.set_gate_enabled(true);
+        assert_eq!(gate_in(&e), (boot.len(), pers.len()));
+        e.set_gate_armed(false);
+        assert_eq!(
+            gate_in(&e),
+            (boot.len(), 0),
+            "ready: only the boot-time set stays"
+        );
+        // Every net key is known to cleanup.
+        let net: BTreeSet<Uuid> = gate_net_keys().into_iter().collect();
+        e.set_allow_local(true);
+        e.set_gate_armed(true);
+        for f in e
+            .desired_filters()
+            .iter()
+            .filter(|f| f.is_gate() && f.app.is_none())
+        {
+            assert!(net.contains(&f.key), "{f:?}");
+        }
     }
 
     #[test]

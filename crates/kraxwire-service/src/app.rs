@@ -203,6 +203,9 @@ impl App {
         let rules = db.load_rules().unwrap_or_default();
         let mut rules = RulesEngine::new(clock.clone(), fw_state, rules, self_paths());
         rules.set_allow_local(settings.allow_local);
+        // Startup gate (1.2.0): armed from start until the rules are reconciled below.
+        rules.set_gate_enabled(settings.startup_gate);
+        rules.set_gate_armed(true);
         // Before 1.1.1 System was prompted in Ask to connect, and answering stored a `system`
         // rule; System is always permitted now, so such a rule is stale.
         for r in rules.purge_system_rules() {
@@ -277,7 +280,14 @@ impl App {
                 let mut inner = shared.inner();
                 inner.fw = Some(fw);
                 inner.fw_status = status.clone();
-                status
+                // The rules are in place: Kraxwire is ready, so the startup gate's persistent
+                // filters go (its boot-time filters stay; they only act before BFE starts).
+                inner.rules.set_gate_armed(false);
+                if inner.rules.gate_enabled() {
+                    reconcile_filters(&mut inner);
+                    log::info!("startup gate lifted: rules reconciled, service ready");
+                }
+                inner.fw_status.clone()
             }
             Err(e) => {
                 log::error!("WFP unavailable: {e}");
@@ -366,6 +376,16 @@ impl App {
     }
 
     pub fn stop(self) {
+        // Startup gate (1.2.0): re-arm before anything stops, so the next boot is covered
+        // from BFE start until the service is ready again (the boot-time half is already in).
+        {
+            let mut inner = self.shared.inner();
+            if inner.rules.gate_enabled() {
+                inner.rules.set_gate_armed(true);
+                reconcile_filters(&mut inner);
+                log::info!("startup gate armed for the next start");
+            }
+        }
         self.shared.stop.store(true, Ordering::SeqCst);
         self.shared.broadcast(Event::ServiceStopping);
         // Wake the acceptors blocked in ConnectNamedPipe by connecting once to each pipe.
@@ -1572,6 +1592,7 @@ impl Handler for SvcHandler {
                 let mut inner = self.shared.inner();
                 let plan_changed = inner.settings.data_plan != settings.data_plan;
                 let local_changed = inner.settings.allow_local != settings.allow_local;
+                let gate_changed = inner.settings.startup_gate != settings.startup_gate;
                 inner
                     .alerts
                     .set_settings(settings.alerts.clone(), settings.connectivity_debounce_s);
@@ -1585,7 +1606,16 @@ impl Handler for SvcHandler {
                 inner.settings = settings;
                 let s = inner.settings.clone();
                 inner.db.save_settings(&s).map_err(db_err)?;
-                if local_changed {
+                if gate_changed {
+                    // On: its boot-time filters go in now (inactive while BFE runs); the
+                    // persistent half is added when the service stops. Off: both go.
+                    inner.rules.set_gate_enabled(s.startup_gate);
+                    log::info!(
+                        "startup gate: {}",
+                        if s.startup_gate { "on" } else { "off" }
+                    );
+                }
+                if local_changed || gate_changed {
                     inner.rules.set_allow_local(s.allow_local);
                     reconcile_filters(&mut inner);
                     log::info!(

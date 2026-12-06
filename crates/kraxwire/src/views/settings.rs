@@ -706,10 +706,10 @@ impl SettingsView {
             });
             note(
                 ui,
-                "While Windows starts, only loopback, DNS, DHCP, Kraxwire and your firewall \
-                 essentials (and local traffic if allowed above) may connect, until the \
-                 Kraxwire service has applied your rules. If the service cannot start, only \
-                 that essential traffic works until it does.",
+                "While Windows starts, and while the Kraxwire service is stopped, only \
+                 loopback, DNS, DHCP, Kraxwire and your firewall essentials (and local traffic \
+                 if allowed above) may connect, until the service has applied your rules. If \
+                 the service cannot start, only that essential traffic works until it does.",
             );
             if !autostart {
                 note(ui, "Turn on Start with Windows to use it.");

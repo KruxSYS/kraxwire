@@ -356,7 +356,7 @@ impl Wfp {
         // same field are OR'ed by WFP). The address structs must outlive FwpmFilterAdd0.
         let mut v4_nets: Vec<FWP_V4_ADDR_AND_MASK> = Vec::new();
         let mut v6_nets: Vec<FWP_V6_ADDR_AND_MASK> = Vec::new();
-        if spec.kind == FilterKind::LocalPermit {
+        if matches!(spec.kind, FilterKind::LocalPermit | FilterKind::GateLocal) {
             if matches!(spec.layer, Layer::ConnectV4 | Layer::RecvAcceptV4) {
                 v4_nets = kraxwire_core::netclass::LOCAL_V4
                     .iter()
@@ -415,7 +415,7 @@ impl Wfp {
                     Anonymous: FWP_CONDITION_VALUE0_0 { byteBlob: appid },
                 },
             });
-        } else if spec.kind == FilterKind::LocalPermit {
+        } else if matches!(spec.kind, FilterKind::LocalPermit | FilterKind::GateLocal) {
             for n in v4_nets.iter_mut() {
                 conditions.push(FWPM_FILTER_CONDITION0 {
                     fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
@@ -436,7 +436,23 @@ impl Wfp {
                     },
                 });
             }
-        } else if spec.kind == FilterKind::LoopbackPermit {
+        } else if spec.kind == FilterKind::GateDns {
+            conditions.push(port_condition(53));
+        } else if spec.kind == FilterKind::GateDhcp {
+            conditions.push(FWPM_FILTER_CONDITION0 {
+                fieldKey: FWPM_CONDITION_IP_PROTOCOL,
+                matchType: FWP_MATCH_EQUAL,
+                conditionValue: FWP_CONDITION_VALUE0 {
+                    r#type: FWP_UINT8,
+                    Anonymous: FWP_CONDITION_VALUE0_0 { uint8: 17 }, // UDP
+                },
+            });
+            conditions.push(port_condition(67)); // DHCP server
+            conditions.push(port_condition(547)); // DHCPv6 server
+        } else if matches!(
+            spec.kind,
+            FilterKind::LoopbackPermit | FilterKind::GateLoopback
+        ) {
             conditions.push(FWPM_FILTER_CONDITION0 {
                 fieldKey: FWPM_CONDITION_FLAGS,
                 matchType: FWP_MATCH_FLAGS_ALL_SET,
@@ -456,7 +472,13 @@ impl Wfp {
                 name: PWSTR(name.as_mut_ptr()),
                 description: PWSTR(desc.as_mut_ptr()),
             },
-            flags: FWPM_FILTER_FLAGS(FWPM_FILTER_FLAG_PERSISTENT.0 | FWPM_FILTER_FLAG_INDEXED.0),
+            // Boot-time filters (startup gate) act from TCP/IP start until BFE starts; every
+            // other filter is persistent (survives reboots, enforced from BFE start).
+            flags: if spec.boot {
+                FWPM_FILTER_FLAG_BOOTTIME
+            } else {
+                FWPM_FILTER_FLAGS(FWPM_FILTER_FLAG_PERSISTENT.0 | FWPM_FILTER_FLAG_INDEXED.0)
+            },
             providerKey: &mut provider,
             layerKey: layer_key(spec.layer),
             subLayerKey: guid(SUBLAYER_KEY),
@@ -504,9 +526,30 @@ impl Wfp {
     }
 }
 
+/// `remote port == port` (conditions on the same field are OR'ed).
+fn port_condition(port: u16) -> FWPM_FILTER_CONDITION0 {
+    FWPM_FILTER_CONDITION0 {
+        fieldKey: FWPM_CONDITION_IP_REMOTE_PORT,
+        matchType: FWP_MATCH_EQUAL,
+        conditionValue: FWP_CONDITION_VALUE0 {
+            r#type: FWP_UINT16,
+            Anonymous: FWP_CONDITION_VALUE0_0 { uint16: port },
+        },
+    }
+}
+
 fn cleanup_with(engine: HANDLE) -> Result<(), String> {
     // Filters first: a sublayer cannot be deleted while filters reference it.
     let mut failures = Vec::new();
+    // Startup gate filters by key as well (a boot-time filter is not always listed under the
+    // provider).
+    for key in kraxwire_core::rules::gate_net_keys() {
+        let g = guid(key);
+        let rc = unsafe { FwpmFilterDeleteByKey0(engine, &g) };
+        if rc != SUCCESS && rc != FWP_E_FILTER_NOT_FOUND {
+            failures.push(format!("gate filter {key}: {rc:#x}"));
+        }
+    }
     for (id, key) in enum_provider_filters(engine)? {
         let rc = unsafe { FwpmFilterDeleteById0(engine, id) };
         if rc != SUCCESS && rc != FWP_E_FILTER_NOT_FOUND {
