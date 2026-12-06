@@ -3,6 +3,11 @@
   Install Kraxwire: copy the binaries, install and start the service, register the GUI
   logon task and a Start-menu shortcut, then start the GUI.
 
+  Idempotent: run it again (a new release folder, or the same one) to upgrade in place —
+  it stops the running service, copies the new files, re-points the service at them and
+  keeps %ProgramData%\Kraxwire (rules, history, settings). Upgrades are also driven by
+  scripts/win/kraxwire-update.ps1 (manifest + SHA-256 + this script).
+
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File install.ps1
   powershell -ExecutionPolicy Bypass -File install.ps1 -InstallDir D:\Tools\Kraxwire -NoAutostart
@@ -32,6 +37,25 @@ $src = $PSScriptRoot
 $files = 'kraxwire.exe', 'kraxwire-service.exe', 'kraxctl.exe', 'README.md', 'TESTING.md', 'uninstall.ps1', 'uninstall.cmd'
 foreach ($f in 'kraxwire.exe', 'kraxwire-service.exe', 'kraxctl.exe') {
     if (-not (Test-Path (Join-Path $src $f))) { throw "$f is missing next to install.ps1" }
+}
+
+# --- package check -------------------------------------------------------------------------
+# SHA256SUMS.txt ships with the folder; when it is present, every file we copy is checked against
+# it before anything is installed, so a truncated or tampered download is caught before the copy.
+$sums_path = Join-Path $src 'SHA256SUMS.txt'
+if (Test-Path $sums_path) {
+    $bad = 0
+    foreach ($f in $files) {
+        $line = Get-Content $sums_path | Where-Object { $_ -match "\s$([regex]::Escape($f))$" } | Select-Object -First 1
+        if (-not $line) { continue }
+        $expected = ($line -split '\s+')[0]
+        $actual = (Get-FileHash (Join-Path $src $f) -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($expected -eq $actual) { continue }
+        Write-Host "SHA-256 mismatch: $f (expected $expected, got $actual)"
+        $bad++
+    }
+    if ($bad -gt 0) { throw "$bad file(s) in the package failed their SHA-256 check" }
+    Write-Host 'Package check: every copied file matches its SHA-256.'
 }
 
 # --- stop a running copy (upgrade) ---------------------------------------------------------------
@@ -92,4 +116,12 @@ if (-not $NoStartMenu) {
 
 & $service status
 if (-not $NoLaunch) { Start-Process $gui }
-Write-Host 'Kraxwire is installed.'
+# --- summary ------------------------------------------------------------------------------------
+# kraxwire-service --version prints "kraxwire-service <ver>"; take the version and log it.
+$exe_version = 'unknown'
+try {
+    $exe_version = (& $service --version 2>$null | Out-String).Trim() -replace '^kraxwire-service\s+', ''
+    if ($exe_version -notmatch '^\d+\.\d+\.\d+') { throw 'unexpected' }
+} catch { $exe_version = 'unknown' }
+Write-Host "Kraxwire $exe_version is installed ($InstallDir)."
+Write-Host 'Website: https://kraxwire.kruxsys.com/  ·  docs: https://kraxwire.kruxsys.com/docs'

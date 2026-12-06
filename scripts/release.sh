@@ -17,6 +17,14 @@ VERSION=$(python3 -I "$PY" version VERSION)
 DATE=$(python3 -I "$PY" date CHANGELOG.md "$VERSION")
 python3 -I "$PY" notes CHANGELOG.md "$VERSION" >/dev/null  # fails if the section is missing
 
+# The workspace version must match VERSION: the exes stamp CARGO_PKG_VERSION into their about box.
+WS_VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/version = "\([^"]*\)"/\1/')
+if [ "$WS_VERSION" != "$VERSION" ]; then
+    echo "scripts/release.sh: VERSION ($VERSION) and the Cargo workspace version ($WS_VERSION) differ" >&2
+    echo "                      (set [workspace.package] version to $VERSION before releasing)" >&2
+    exit 1
+fi
+
 # Build when dist/ is stale: no dist/, a stale exe (build-dist.sh wipes dist/ each run), or a version
 # mismatch with the workspace.
 ver_of() {

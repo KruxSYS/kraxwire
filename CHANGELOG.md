@@ -1,0 +1,65 @@
+# Changelog
+
+All notable changes to Kraxwire. The format follows Keep a Changelog; versions are semantic.
+
+## [1.0.0] - 2026-12-06
+
+The first stable release: the KruxSYS restyle, the website and release server, and the installer and
+updater as the update mechanism.
+
+### Added
+
+- **KruxSYS restyle** (restyle M1–M6): the brand tokens, Inter + Cascadia Mono, the shared widgets, the
+  Kraxwire mark and tray states, the top bar with the firewall mode menu, Block All confirmation, the
+  shortcuts (Ctrl+1…4, Ctrl+,, Esc) and the status bar; the Ask popup and toasts in the family style.
+- **Website** (`kraxwire.kruxsys.com`): product site (home, download, changelog, docs, privacy, 404),
+  served by a `web` service in `compose.yaml` together with `service.json`, `.env.example` and the
+  `kraxwire-releases` volume; built from `site/` (nginx-unprivileged, pinned digests, hardened,
+  `/healthz`, CSP, clean URLs).
+- **Release server** on the website: `GET /api/v1/version?channel=…&arch=…`, `GET /api/v1/releases`,
+  `/downloads/<ver>/` from the `kraxwire-releases` named volume; `scripts/release_manifest.py` stages a
+  version from `dist/` and `scripts/release.sh` builds the release packages.
+- **Release packages**: `Kraxwire-<ver>-setup.zip` (the whole release folder; unzip and run
+  `install.cmd`) and `Kraxwire-<ver>-portable.zip` (the three binaries), both deterministic.
+- **Installer as the all-in-one**: `install.ps1` upgrades in place (stops the service, copies the new
+  files, re-points the service, keeps the data) and prints the site and the version.
+- **Update scripts**: `scripts/win/kraxwire-update.ps1` (Windows client: checks the manifest, downloads
+  the setup package, verifies the SHA-256 and re-runs the installer; `-Schedule` registers a scheduled
+  task) and `scripts/auto-update.sh` (host-side stack updater for ai-pipe: newest tag > installed tag,
+  re-runs `install.sh`, waits for healthy, records its state in the releases volume).
+
+### Changed
+
+- Version numbers are now one: the `VERSION` file, the workspace version and the published tag.
+- `kraxwire-service install` re-points an existing service at a new folder, so an upgrade from another
+  location works.
+
+## [0.1.0] - 2026-12-06
+
+The first working release: the whole product, verified end-to-end on a real Windows 11 VM.
+
+### Added
+
+- **kraxwire-core**: the shared logic — traffic aggregation, the database, rules, alert kinds, the
+  usage report (72 unit tests).
+- **Service** (`kraxwire-service.exe`, `KraxwireSvc`): ETW network capture (per-process, DNS-Client
+  host names), the SQLite store with retention rollups, the WFP user-mode firewall with the three
+  modes, Ask-to-Connect detection and prompts, alerts and toasts.
+- **GUI** (`kraxwire.exe`): Graph (5 min…month, filters, hover), Usage (day/week/month, CSV export),
+  Firewall (per-app IN/OUT switches, mode menu, reset), Alerts, Settings, tray icon, popups.
+- **kraxctl**: the command-line client (status, live, usage, graph, apps, connections, alerts,
+  adapters, mode, firewall, rule, rules, ask, snooze, recording, settings, events, reset).
+- **Windows installer and uninstaller**: service install/re-point, logon task, Start-menu shortcut,
+  `-Purge` data deletion, WFP cleanup.
+- **Packaging** (`scripts/build-dist.sh`): MinGW cross-build with static CRT, the import gate,
+  `dist/` with SHA256SUMS.
+- **Acceptance**: the Windows VM runs of TESTING.md (M12), the Ask-delay measurement, the comparison
+  boards, three full verification passes.
+
+### Fixed
+
+- Host names: DNS-Client ETW answers carry IPv4 as `::ffff:a.b.c.d`; canonical addresses + migration.
+- Alerts detail pane kept inside the window; Firewall rows no longer re-sort under the pointer; the
+  IN/OUT switches no longer shift when the status text grows; an app with a rule before its first
+  stored traffic is never "known" anymore.
+- Install upgrades: the service is re-pointed at the new folder; exe icon and first window size.
