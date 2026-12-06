@@ -23,6 +23,34 @@ pub struct FirewallView {
     remember: bool,
     /// App shown in the detail pane.
     selected: Option<String>,
+    /// Row order shown last frame and where the table was: while the pointer is over the
+    /// table the order is frozen (see [`stable_order`]).
+    shown_order: Vec<String>,
+    last_table_rect: Option<egui::Rect>,
+}
+
+/// Row order for the app table. Normally `fresh` (busiest first, current list filter). While
+/// `frozen` (pointer over the table) rows keep last frame's order, apps that just left the
+/// list (went idle) stay in place as long as `exists` says the app is still known, and new
+/// apps are appended at the end, so a click never lands on a row that moved under the pointer.
+/// Found on the Windows VM: the list re-sorted between aiming and clicking and an OUT click
+/// hit another app's row.
+pub fn stable_order(
+    prev: &[String],
+    fresh: Vec<String>,
+    exists: impl Fn(&str) -> bool,
+    frozen: bool,
+) -> Vec<String> {
+    if !frozen || prev.is_empty() {
+        return fresh;
+    }
+    let mut out: Vec<String> = prev.iter().filter(|k| exists(k)).cloned().collect();
+    for k in fresh {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
 }
 
 /// Why an app cannot be blocked (mirrors the service's check; the service has the final say).
@@ -286,6 +314,7 @@ impl FirewallView {
             });
         });
         let needle = self.search.to_lowercase();
+        let all_keys = keys.clone();
         keys.retain(|k| {
             (match self.list {
                 0 => is_active(k),
@@ -293,11 +322,22 @@ impl FirewallView {
                 _ => true,
             }) && (needle.is_empty() || k.contains(&needle))
         });
-        // busiest first
+        // busiest first, except while the pointer is over the table
         keys.sort_by_key(|k| {
             let (i, o) = traffic.get(k).copied().unwrap_or((0, 0));
             std::cmp::Reverse(i + o)
         });
+        let frozen = self
+            .last_table_rect
+            .zip(ui.ctx().pointer_hover_pos())
+            .is_some_and(|(r, p)| r.contains(p));
+        let keys = stable_order(
+            &self.shown_order,
+            keys,
+            |k| all_keys.iter().any(|a| a == k) && (needle.is_empty() || k.contains(&needle)),
+            frozen,
+        );
+        self.shown_order = keys.clone();
         if keys.is_empty() {
             empty(ui, "No apps in this list.");
         }
@@ -315,6 +355,7 @@ impl FirewallView {
         );
         let pane_rect =
             egui::Rect::from_min_max(egui::pos2(full.right() - pane_w, full.top()), full.max);
+        self.last_table_rect = Some(table_rect);
         ui.allocate_rect(full, egui::Sense::hover());
         let mut select: Option<String> = None;
         {
@@ -775,4 +816,34 @@ fn block_switch(ui: &mut egui::Ui, label: &str, blocked: bool, enabled: bool) ->
     );
     // With Sense::hover a disabled switch never reports a click.
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_do_not_move_while_the_pointer_is_over_the_table() {
+        let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let prev = v(&["curl", "svchost", "lsass", "bgdl"]);
+        // traffic changed the ranking, lsass went idle, firefox appeared
+        let fresh = v(&["curl", "bgdl", "svchost", "firefox"]);
+        let known = |k: &str| k != "gone";
+        assert_eq!(
+            stable_order(&prev, fresh.clone(), known, true),
+            v(&["curl", "svchost", "lsass", "bgdl", "firefox"]),
+            "frozen: same rows in the same places, new ones at the end"
+        );
+        assert_eq!(
+            stable_order(&prev, fresh.clone(), known, false),
+            fresh,
+            "not hovered: fresh order"
+        );
+        assert_eq!(
+            stable_order(&v(&["gone", "curl"]), v(&["curl"]), known, true),
+            v(&["curl"]),
+            "apps that no longer exist are dropped even while frozen"
+        );
+        assert_eq!(stable_order(&[], v(&["a"]), known, true), v(&["a"]));
+    }
 }
