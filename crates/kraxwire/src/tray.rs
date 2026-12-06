@@ -3,7 +3,7 @@
 //! The menu follows GlassWire's tray menu (analysis.md §7, `Strings::TrayMenu`): Show/Hide,
 //! the firewall On/Off and mode, Snooze (1 hour … 1 month, Off), Incognito (here "Pause
 //! recording"), Settings…, Exit. The icon shows the state: normal, unread alerts, firewall
-//! off, Block all.
+//! off, Block all, recording paused.
 
 use kraxwire_core::ipc::FirewallMode;
 
@@ -57,7 +57,7 @@ mod imp {
     };
 
     use super::{TrayAction, TrayView, SNOOZE_CHOICES};
-    use crate::icons::{app_icon_rgba, TrayState};
+    use crate::icons::{tray_icon_rgba, TrayState, TRAY_SIZE};
 
     pub struct Tray {
         icon: TrayIcon,
@@ -84,7 +84,7 @@ mod imp {
     }
 
     fn icon(state: TrayState) -> Option<Icon> {
-        Icon::from_rgba(app_icon_rgba(state, 32), 32, 32).ok()
+        Icon::from_rgba(tray_icon_rgba(state), TRAY_SIZE, TRAY_SIZE).ok()
     }
 
     fn action_for(id: &MenuId) -> Option<TrayAction> {
@@ -292,14 +292,17 @@ mod imp {
 
 pub use imp::Tray;
 
-/// Tray icon state from the service state (Block all and Off win over unread alerts).
-pub fn tray_state(enabled: bool, mode: FirewallMode, unread: u64) -> TrayState {
+/// Tray icon state from the service state: Block all and Off win over unread alerts, which
+/// win over "recording paused".
+pub fn tray_state(enabled: bool, mode: FirewallMode, unread: u64, paused: bool) -> TrayState {
     if enabled && mode == FirewallMode::BlockAll {
         TrayState::BlockAll
     } else if !enabled {
         TrayState::FirewallOff
     } else if unread > 0 {
         TrayState::Unread
+    } else if paused {
+        TrayState::RecordingPaused
     } else {
         TrayState::Normal
     }
@@ -312,20 +315,28 @@ mod tests {
     #[test]
     fn tray_state_priority() {
         assert_eq!(
-            tray_state(true, FirewallMode::ClickToBlock, 0),
+            tray_state(true, FirewallMode::ClickToBlock, 0, false),
             TrayState::Normal
         );
         assert_eq!(
-            tray_state(true, FirewallMode::AskToConnect, 3),
+            tray_state(true, FirewallMode::AskToConnect, 3, false),
             TrayState::Unread
         );
         assert_eq!(
-            tray_state(false, FirewallMode::BlockAll, 3),
+            tray_state(false, FirewallMode::BlockAll, 3, true),
             TrayState::FirewallOff
         );
         assert_eq!(
-            tray_state(true, FirewallMode::BlockAll, 3),
+            tray_state(true, FirewallMode::BlockAll, 3, true),
             TrayState::BlockAll
+        );
+        assert_eq!(
+            tray_state(true, FirewallMode::ClickToBlock, 0, true),
+            TrayState::RecordingPaused
+        );
+        assert_eq!(
+            tray_state(true, FirewallMode::ClickToBlock, 2, true),
+            TrayState::Unread
         );
     }
 }

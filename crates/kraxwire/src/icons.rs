@@ -1,5 +1,5 @@
 //! Icons: per-executable app icons (extracted on Windows, cached as textures) and the
-//! procedurally drawn Kraxwire tray/window icon in its four states.
+//! Kraxwire tray/window icon, generated from the SVG masters in `assets/brand/`.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -89,144 +89,42 @@ fn extract(_path: &str) -> Option<ColorImage> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayState {
     Normal,
-    /// Unread important alerts (attention dot).
+    /// Unread important alerts (red LED).
     Unread,
     FirewallOff,
     BlockAll,
+    /// "Pause recording" is on (orange pause bars).
+    RecordingPaused,
 }
 
-/// Kraxwire icon: a rounded square with a traffic line, coloured by state, RGBA `size`².
-pub fn app_icon_rgba(state: TrayState, size: u32) -> Vec<u8> {
-    let s = size as f32;
-    let (bg, line): ([u8; 3], [u8; 3]) = match state {
-        TrayState::Normal | TrayState::Unread => ([0x1e, 0x22, 0x2b], [0x6a, 0xd6, 0x8c]),
-        TrayState::FirewallOff => ([0x2c, 0x30, 0x38], [0x9a, 0xa0, 0xaa]),
-        TrayState::BlockAll => ([0x5a, 0x16, 0x16], [0xff, 0x8a, 0x8a]),
-    };
-    // polyline of the traffic graph in unit coordinates
-    let pts = [
-        (0.16, 0.70),
-        (0.36, 0.42),
-        (0.52, 0.60),
-        (0.70, 0.26),
-        (0.86, 0.40),
-    ];
-    let seg_dist = |px: f32, py: f32| -> f32 {
-        let mut best = f32::MAX;
-        for w in pts.windows(2) {
-            let (ax, ay) = (w[0].0 * s, w[0].1 * s);
-            let (bx, by) = (w[1].0 * s, w[1].1 * s);
-            let (dx, dy) = (bx - ax, by - ay);
-            let t = (((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-            let (cx, cy) = (ax + t * dx, ay + t * dy);
-            best = best.min(((px - cx).powi(2) + (py - cy).powi(2)).sqrt());
-        }
-        best
-    };
-    let radius = s * 0.22;
-    let thick = (s * 0.075).max(1.2);
-    let mut out = vec![0u8; (size * size * 4) as usize];
-    for y in 0..size {
-        for x in 0..size {
-            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            // rounded-square coverage (1 px antialiasing)
-            let qx = (px - s / 2.0).abs() - (s / 2.0 - radius);
-            let qy = (py - s / 2.0).abs() - (s / 2.0 - radius);
-            let outside =
-                (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - radius;
-            let a_bg = (0.5 - outside).clamp(0.0, 1.0);
-            if a_bg <= 0.0 {
-                continue;
-            }
-            let a_line = (thick / 2.0 + 0.5 - seg_dist(px, py)).clamp(0.0, 1.0);
-            let mut c = [0f32; 3];
-            for i in 0..3 {
-                c[i] = bg[i] as f32 * (1.0 - a_line) + line[i] as f32 * a_line;
-            }
-            // attention dot (top right) for unread alerts
-            if state == TrayState::Unread {
-                let d = ((px - s * 0.78).powi(2) + (py - s * 0.22).powi(2)).sqrt();
-                let a_dot = (s * 0.17 + 0.5 - d).clamp(0.0, 1.0);
-                let dot = [0xf0, 0x5a, 0x5a];
-                for i in 0..3 {
-                    c[i] = c[i] * (1.0 - a_dot) + dot[i] as f32 * a_dot;
-                }
-            }
-            let o = ((y * size + x) * 4) as usize;
-            out[o] = c[0] as u8;
-            out[o + 1] = c[1] as u8;
-            out[o + 2] = c[2] as u8;
-            out[o + 3] = (a_bg * 255.0) as u8;
-        }
+/// Generated from `assets/brand/*.svg` by `scripts/brand/make-icons.sh` (raw RGBA).
+const WINDOW_64: &[u8] = include_bytes!("../assets/brand/rgba/window-64.rgba");
+const TRAY_NORMAL: &[u8] = include_bytes!("../assets/brand/rgba/tray-normal-32.rgba");
+const TRAY_UNREAD: &[u8] = include_bytes!("../assets/brand/rgba/tray-unread-32.rgba");
+const TRAY_OFF: &[u8] = include_bytes!("../assets/brand/rgba/tray-off-32.rgba");
+const TRAY_BLOCKALL: &[u8] = include_bytes!("../assets/brand/rgba/tray-blockall-32.rgba");
+const TRAY_PAUSED: &[u8] = include_bytes!("../assets/brand/rgba/tray-paused-32.rgba");
+
+/// Tray icon size in pixels. The pixel-aligned small mark rendered at 32 scales down to a sharp
+/// 16 px at 100 % DPI.
+pub const TRAY_SIZE: u32 = 32;
+
+/// Tray icon for a state, RGBA [`TRAY_SIZE`]².
+pub fn tray_icon_rgba(state: TrayState) -> Vec<u8> {
+    match state {
+        TrayState::Normal => TRAY_NORMAL,
+        TrayState::Unread => TRAY_UNREAD,
+        TrayState::FirewallOff => TRAY_OFF,
+        TrayState::BlockAll => TRAY_BLOCKALL,
+        TrayState::RecordingPaused => TRAY_PAUSED,
     }
-    out
+    .to_vec()
 }
 
-/// Sizes in the exe's icon resource (`assets/kraxwire.ico`): the shell picks per DPI and view.
-#[cfg(test)]
-const ICO_SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
-
-/// A Windows `.ico` with the Normal icon at each size, as 32-bit BMP (DIB) images.
-/// `build.rs` embeds the committed file into kraxwire.exe; the test below keeps it current.
-#[cfg(test)]
-pub fn ico_bytes(sizes: &[u32]) -> Vec<u8> {
-    let images: Vec<Vec<u8>> = sizes
-        .iter()
-        .map(|&n| {
-            let rgba = app_icon_rgba(TrayState::Normal, n);
-            let mask_row = n.div_ceil(32) * 4;
-            let mut d = Vec::new();
-            // BITMAPINFOHEADER; the height counts the XOR image and the AND mask.
-            for v in [40u32, n, 2 * n] {
-                d.extend_from_slice(&v.to_le_bytes());
-            }
-            d.extend_from_slice(&1u16.to_le_bytes()); // planes
-            d.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
-            d.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
-            d.extend_from_slice(&(n * n * 4 + mask_row * n).to_le_bytes());
-            d.extend_from_slice(&[0u8; 16]); // resolution, palette counts
-            for y in (0..n).rev() {
-                for x in 0..n {
-                    let o = ((y * n + x) * 4) as usize;
-                    d.extend_from_slice(&[rgba[o + 2], rgba[o + 1], rgba[o], rgba[o + 3]]);
-                }
-            }
-            for y in (0..n).rev() {
-                let mut row = vec![0u8; mask_row as usize];
-                for x in 0..n {
-                    if rgba[((y * n + x) * 4 + 3) as usize] == 0 {
-                        row[(x / 8) as usize] |= 0x80 >> (x % 8);
-                    }
-                }
-                d.extend_from_slice(&row);
-            }
-            d
-        })
-        .collect();
-    let mut out = Vec::new();
-    for v in [0u16, 1, sizes.len() as u16] {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    let mut offset = 6 + 16 * sizes.len() as u32;
-    for (&n, img) in sizes.iter().zip(&images) {
-        let dim = if n >= 256 { 0 } else { n as u8 };
-        out.extend_from_slice(&[dim, dim, 0, 0]);
-        out.extend_from_slice(&1u16.to_le_bytes());
-        out.extend_from_slice(&32u16.to_le_bytes());
-        out.extend_from_slice(&(img.len() as u32).to_le_bytes());
-        out.extend_from_slice(&offset.to_le_bytes());
-        offset += img.len() as u32;
-    }
-    for img in images {
-        out.extend_from_slice(&img);
-    }
-    out
-}
-
-/// Window icon (taskbar / title bar).
+/// Window icon (taskbar / title bar): the Kraxwire mark at 64 px.
 pub fn window_icon() -> egui::IconData {
     egui::IconData {
-        rgba: app_icon_rgba(TrayState::Normal, 64),
+        rgba: WINDOW_64.to_vec(),
         width: 64,
         height: 64,
     }
@@ -236,43 +134,62 @@ pub fn window_icon() -> egui::IconData {
 mod tests {
     use super::*;
 
+    const STATES: [TrayState; 5] = [
+        TrayState::Normal,
+        TrayState::Unread,
+        TrayState::FirewallOff,
+        TrayState::BlockAll,
+        TrayState::RecordingPaused,
+    ];
+
     #[test]
-    fn tray_icons_differ_per_state_and_have_transparent_corners() {
-        let n = app_icon_rgba(TrayState::Normal, 32);
-        assert_eq!(n.len(), 32 * 32 * 4);
-        assert_eq!(n[3], 0, "corner pixel transparent");
-        let centre = ((16 * 32 + 16) * 4 + 3) as usize;
-        assert_eq!(n[centre], 255, "centre opaque");
-        let states = [
-            TrayState::Normal,
-            TrayState::Unread,
-            TrayState::FirewallOff,
-            TrayState::BlockAll,
-        ];
-        for (i, a) in states.iter().enumerate() {
-            for b in &states[i + 1..] {
-                assert_ne!(
-                    app_icon_rgba(*a, 32),
-                    app_icon_rgba(*b, 32),
-                    "{a:?} vs {b:?}"
+    fn tray_icons_differ_per_state_and_are_opaque_tiles() {
+        for s in STATES {
+            let px = tray_icon_rgba(s);
+            assert_eq!(px.len(), (TRAY_SIZE * TRAY_SIZE * 4) as usize, "{s:?}");
+            let centre = ((16 * TRAY_SIZE + 16) * 4 + 3) as usize;
+            assert_eq!(px[centre], 255, "{s:?}: centre opaque");
+        }
+        for (i, a) in STATES.iter().enumerate() {
+            for b in &STATES[i + 1..] {
+                assert_ne!(tray_icon_rgba(*a), tray_icon_rgba(*b), "{a:?} vs {b:?}");
+            }
+        }
+        assert_eq!(window_icon().rgba.len(), 64 * 64 * 4);
+    }
+
+    /// The exe icon resource (`assets/kraxwire.ico`, written by scripts/brand/make_icons.py)
+    /// has every size the shell asks for, and its 64 px frame is the window icon.
+    #[test]
+    fn exe_icon_file_matches_the_window_icon() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/kraxwire.ico");
+        let ico = std::fs::read(path).expect("assets/kraxwire.ico");
+        let u16_at = |o: usize| u16::from_le_bytes([ico[o], ico[o + 1]]);
+        let u32_at = |o: usize| u32::from_le_bytes([ico[o], ico[o + 1], ico[o + 2], ico[o + 3]]);
+        assert_eq!((u16_at(0), u16_at(2)), (0, 1), "icon header");
+        let n = u16_at(4) as usize;
+        let sizes: Vec<u32> = (0..n)
+            .map(|i| match ico[6 + 16 * i] {
+                0 => 256,
+                d => d as u32,
+            })
+            .collect();
+        assert_eq!(sizes, [16, 20, 24, 32, 40, 48, 64, 256]);
+        let i64 = sizes.iter().position(|&s| s == 64).unwrap();
+        let off = u32_at(6 + 16 * i64 + 12) as usize;
+        // 40-byte BITMAPINFOHEADER, then bottom-up BGRA rows
+        let dib = &ico[off + 40..];
+        let want = window_icon().rgba;
+        for y in 0..64usize {
+            for x in 0..64usize {
+                let s = ((63 - y) * 64 + x) * 4;
+                let d = (y * 64 + x) * 4;
+                assert_eq!(
+                    [dib[s + 2], dib[s + 1], dib[s], dib[s + 3]],
+                    want[d..d + 4],
+                    "pixel {x},{y}: regenerate with scripts/brand/make-icons.sh"
                 );
             }
         }
-    }
-
-    /// The exe icon resource must be the same drawing as the window and tray icons.
-    /// Regenerate with `KRAXWIRE_WRITE_ICO=1 cargo test -p kraxwire exe_icon`.
-    #[test]
-    fn exe_icon_file_matches_the_drawn_icon() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/kraxwire.ico");
-        let want = ico_bytes(&ICO_SIZES);
-        if std::env::var_os("KRAXWIRE_WRITE_ICO").is_some() {
-            std::fs::write(path, &want).unwrap();
-        }
-        let have = std::fs::read(path).expect("assets/kraxwire.ico (see the doc comment)");
-        assert!(have == want, "assets/kraxwire.ico is stale; regenerate it");
-        // header: reserved 0, type 1 (icon), one entry per size; the 256 px entry says 0
-        assert_eq!(&have[..6], &[0, 0, 1, 0, ICO_SIZES.len() as u8, 0]);
-        assert_eq!(have[6 + 16 * 7], 0);
     }
 }

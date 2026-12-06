@@ -1,5 +1,5 @@
 // Windows resources for kraxwire.exe, compiled by build.rs with MinGW windres.
-// The icon is generated from icons.rs (see the test exe_icon_file_matches_the_drawn_icon).
+// The icon is generated from assets/brand/*.svg by scripts/brand/make-icons.sh.
 1 ICON "kraxwire.ico"
 
 1 VERSIONINFO
@@ -12,13 +12,14 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "Kraxwire"
-      VALUE "FileDescription", "Kraxwire network monitor and firewall"
+      VALUE "CompanyName", "KruxSYS"
+      VALUE "FileDescription", "Kraxwire network monitor and firewall by KruxSYS"
       VALUE "FileVersion", KRAX_VER_STR
       VALUE "InternalName", "kraxwire"
       VALUE "OriginalFilename", "kraxwire.exe"
       VALUE "ProductName", "Kraxwire"
       VALUE "ProductVersion", KRAX_VER_STR
+      VALUE "LegalCopyright", "KruxSYS"
     END
   END
   BLOCK "VarFileInfo"

@@ -1,12 +1,14 @@
 //! Embeds the icon and version resource (assets/kraxwire.rc) into kraxwire.exe on Windows GNU
 //! targets, so the taskbar button, Explorer and shortcuts show the Kraxwire icon. winit's
-//! window icon alone only sets the small (title bar) icon.
+//! window icon alone only sets the small (title bar) icon. On every target it also exports the
+//! build line (`KRAX_BUILD_DATE`, `KRAX_GIT_REV`).
 
 use std::env;
 use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    build_line();
     println!("cargo:rerun-if-changed=assets/kraxwire.rc");
     println!("cargo:rerun-if-changed=assets/kraxwire.ico");
     println!("cargo:rerun-if-env-changed=WINDRES");
@@ -41,4 +43,33 @@ fn main() {
     assert!(status.success(), "{windres} failed on assets/kraxwire.rc");
     // An object file on the link line is always linked (unlike archive members).
     println!("cargo:rustc-link-arg-bins={}", out.display());
+}
+
+/// `KRAX_BUILD_DATE` (UTC, YYYY-MM-DD) and `KRAX_GIT_REV` (short commit) for the status bar
+/// and About, in the style of the kruxsys.com footer (`BUILD 2026-12-05 REV 6bc43a9679`).
+/// Both fall back to "dev" outside a git checkout.
+fn build_line() {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let rev = git(&["rev-parse", "--short=7", "HEAD"]).unwrap_or_else(|| "dev".into());
+    // The commit date, so a rebuild of the same commit gives the same line.
+    let date = git(&["show", "-s", "--format=%cs", "HEAD"]).unwrap_or_else(|| "dev".into());
+    println!("cargo:rustc-env=KRAX_GIT_REV={rev}");
+    println!("cargo:rustc-env=KRAX_BUILD_DATE={date}");
+    if let Some(head) = git(&["rev-parse", "--git-path", "HEAD"]) {
+        println!("cargo:rerun-if-changed={head}");
+        if let Some(r) = git(&["symbolic-ref", "-q", "HEAD"]) {
+            if let Some(p) = git(&["rev-parse", "--git-path", &r]) {
+                println!("cargo:rerun-if-changed={p}");
+            }
+        }
+    }
 }

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <!-- Kraxwire mark, pixel-aligned variant for 16-24 px and the tray. Edge one step lighter
+       than #2a3442 so the tile keeps an edge on the dark taskbar. -->
+  <rect x="0.5" y="0.5" width="15" height="15" fill="#0c1016" stroke="#3a4658"/>
+  <path d="M0.5 4V0.5H4M12 15.5h3.5V12" fill="none" stroke="#8e9bb0"/>
+  <rect x="3" y="3" width="2" height="10" fill="#c9d1dd"/>
+  <path d="M5 9h1.5L10 5.5V4M8 7.5l3.5 3.5V12" fill="none" stroke="#8e9bb0" stroke-width="1.5" stroke-linejoin="miter"/>
+  <rect x="9" y="2" width="2.5" height="2.5" fill="#8e9bb0"/>
+  <rect x="10.5" y="11" width="2.5" height="2.5" fill="#8e9bb0"/>
+</svg>

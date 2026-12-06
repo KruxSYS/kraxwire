@@ -309,6 +309,56 @@ pub fn focus_ring(ui: &egui::Ui, resp: &egui::Response) {
     }
 }
 
+/// Kraxwire version and build line (`build.rs`), shown in the status bar and About.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const BUILD_DATE: &str = env!("KRAX_BUILD_DATE");
+pub const GIT_REV: &str = env!("KRAX_GIT_REV");
+
+/// The Kraxwire mark drawn with shapes (same geometry as `assets/brand/kraxwire.svg`, a 64-unit
+/// square), so it stays sharp at any size and DPI: the KruxSYS family tile with corner
+/// brackets, a light K stem and the cyan trace with its two square pins.
+pub fn logo_mark(p: &egui::Painter, rect: Rect) {
+    let k = rect.width().min(rect.height()) / 64.0;
+    let o = rect.center() - egui::vec2(32.0 * k, 32.0 * k);
+    let pt = |x: f32, y: f32| Pos2::new(o.x + x * k, o.y + y * k);
+    let r =
+        |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pt(x, y), egui::vec2(w * k, h * k));
+    p.rect(
+        r(3.0, 3.0, 58.0, 58.0),
+        0,
+        BG,
+        Stroke::new(2.0 * k, LINE_2),
+        egui::StrokeKind::Middle,
+    );
+    let br = Stroke::new(3.0 * k, ACCENT);
+    p.line(vec![pt(3.0, 19.0), pt(3.0, 3.0), pt(19.0, 3.0)], br);
+    p.line(vec![pt(45.0, 61.0), pt(61.0, 61.0), pt(61.0, 45.0)], br);
+    p.rect_filled(r(15.5, 14.0, 7.0, 36.0), 0, TEXT);
+    let tr = Stroke::new(4.0 * k, ACCENT);
+    p.line(
+        vec![
+            pt(22.5, 34.0),
+            pt(28.0, 34.0),
+            pt(41.0, 21.0),
+            pt(41.0, 18.0),
+        ],
+        tr,
+    );
+    p.line(vec![pt(33.0, 29.0), pt(45.0, 41.0), pt(45.0, 45.0)], tr);
+    p.rect_filled(r(37.0, 12.0, 8.0, 8.0), 0, ACCENT);
+    p.rect_filled(r(41.0, 44.0, 8.0, 8.0), 0, ACCENT);
+}
+
+/// The mark as a widget of `size` points.
+pub fn logo(ui: &mut egui::Ui, size: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    logo_mark(ui.painter(), rect);
+    resp
+}
+
+/// Tint for app icon textures (white = the image's own colours).
+pub const IMAGE_TINT: Color32 = Color32::WHITE;
+
 /// Colour for an app name (stable per name).
 pub fn app_color(name: &str) -> Color32 {
     let h = name
@@ -387,7 +437,7 @@ pub fn app_chip(ui: &mut egui::Ui, key: &str, size: f32) {
             tex.id(),
             rect,
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
+            IMAGE_TINT,
         );
         return;
     }

@@ -141,7 +141,7 @@ impl KraxApp {
             tooltip.push_str(" \u{2013} recording paused");
         }
         TrayView {
-            state: tray::tray_state(enabled, mode, m.unread),
+            state: tray::tray_state(enabled, mode, m.unread, paused),
             enabled,
             mode,
             paused,
