@@ -348,29 +348,39 @@ impl AlertsView {
     }
 
     fn dialogs(&mut self, ui: &mut egui::Ui, be: &Backend) {
+        use crate::views::{confirm, Choice, Kind};
         if !self.confirm_delete_all {
             return;
         }
-        let mut close = false;
-        egui::Window::new("Delete all alerts?")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ui.ctx(), |ui| {
-                ui.label("Every stored alert will be removed.");
-                ui.horizontal(|ui| {
-                    if ui.button("Delete").clicked() {
-                        be.send(Request::DeleteAlerts { sel: AlertSel::All });
-                        self.selected = None;
-                        close = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
-            });
-        if close {
+        if let Some(c) = confirm(
+            ui.ctx(),
+            "alerts-delete-all",
+            "CONFIRM / DELETE",
+            "Delete all alerts?",
+            "Every stored alert will be removed.",
+            None,
+            &[("Delete", "", Kind::Danger)],
+        ) {
+            if c == Choice::Button(0) {
+                be.send(Request::DeleteAlerts { sel: AlertSel::All });
+                self.selected = None;
+            }
             self.confirm_delete_all = false;
         }
+    }
+
+    /// A confirmation dialog is open.
+    pub fn dialog_open(&self) -> bool {
+        self.confirm_delete_all
+    }
+
+    /// An alert is selected (its detail pane is open).
+    pub fn has_selection(&self) -> bool {
+        self.selected.is_some()
+    }
+
+    /// Close the detail pane (Esc).
+    pub fn clear_selection(&mut self) {
+        self.selected = None;
     }
 }

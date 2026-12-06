@@ -10,16 +10,17 @@ use kraxwire_core::model::app_file_name;
 
 use crate::backend::Backend;
 use crate::theme;
-use crate::views::{card, empty, segmented, tabs};
+use crate::views::{card, empty, segmented, tabs, Tone};
 
 #[derive(Default)]
 pub struct FirewallView {
     /// 0 active, 1 inactive, 2 all
     list: usize,
     search: String,
-    /// Mode change waiting for the "keep rules?" answer.
-    confirm_mode: Option<FirewallMode>,
-    confirm_reset: bool,
+    /// Confirmation waiting for an answer (mode change, Block All, Reset).
+    pending: Option<Pending>,
+    /// Esc cleared the selection: keep the pane empty until a row is clicked.
+    selection_cleared: bool,
     remember: bool,
     /// App shown in the detail pane.
     selected: Option<String>,
@@ -65,7 +66,7 @@ pub fn unblockable(app: &str) -> Option<&'static str> {
     }
 }
 
-fn mode_text(m: FirewallMode) -> (&'static str, &'static str) {
+pub fn mode_text(m: FirewallMode) -> (&'static str, &'static str) {
     match m {
         FirewallMode::ClickToBlock => (
             "Click to Block",
@@ -116,38 +117,32 @@ impl FirewallView {
             return;
         };
 
-        // ---- header: On/Off + mode selector
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Firewall Mode").font(theme::heading(18.0)));
-                ui.add_space(16.0);
+        // ---- header: status, On/Off, mode selector, description, Reset
+        crate::views::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            crate::views::panel_label(ui, "MOD/FW", "Firewall", None);
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
                 let on = state.enabled;
-                let (txt, fill) = if on {
-                    ("FIREWALL ON", theme::OK)
-                } else {
-                    ("FIREWALL OFF", theme::PANEL_HI)
-                };
-                if ui
-                    .add_enabled(
-                        can_change,
-                        egui::Button::new(
-                            RichText::new(txt)
-                                .font(theme::condensed(13.0))
-                                .color(if on { theme::BG } else { theme::TEXT }),
-                        )
-                        .fill(fill)
-                        .min_size(Vec2::new(120.0, 26.0)),
-                    )
+                let (txt, tone) = status_badge(on, state.mode);
+                crate::views::badge(ui, txt, tone);
+                ui.add_space(6.0);
+                let mut v = on;
+                let r = ui
+                    .add_enabled_ui(can_change, |ui| {
+                        crate::views::toggle(ui, &mut v, "Firewall on")
+                    })
+                    .inner
                     .on_hover_text(if on {
                         "Turn the firewall off: rules are kept but not enforced"
                     } else {
                         "Turn the firewall on"
                     })
-                    .clicked()
-                {
-                    be.send(Request::SetFirewallEnabled { on: !on });
+                    .on_disabled_hover_text(NEEDS_ADMIN);
+                if r.changed() {
+                    self.request(FwAction::Enable(v), state.enabled, state.mode, be);
                 }
-                ui.add_space(16.0);
+                ui.add_space(12.0);
                 let modes = [
                     FirewallMode::ClickToBlock,
                     FirewallMode::AskToConnect,
@@ -160,38 +155,56 @@ impl FirewallView {
                         &["Click to Block", "Ask to Connect", "Block All"],
                         active,
                     ) {
-                        if modes[i] != state.mode {
-                            self.confirm_mode = Some(modes[i]);
-                        }
+                        self.request(FwAction::Mode(modes[i]), state.enabled, state.mode, be);
                     }
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add_enabled(can_change, egui::Button::new("Reset"))
-                        .on_hover_text(
-                            "Restore defaults. All currently blocked apps will be unblocked.",
-                        )
-                        .clicked()
-                    {
-                        self.confirm_reset = true;
-                    }
+                })
+                .response
+                .on_disabled_hover_text(if can_change {
+                    "Turn the firewall on to change the mode"
+                } else {
+                    NEEDS_ADMIN
                 });
             });
-            let (title, desc) = mode_text(state.mode);
-            ui.label(
-                RichText::new(if state.enabled {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let (title, desc) = mode_text(state.mode);
+                let text = if state.enabled {
                     format!("{title}: {desc}")
                 } else {
                     "The firewall is off: no app is blocked. Your rules are kept.".to_string()
-                })
-                .color(if state.enabled && state.mode == FirewallMode::BlockAll {
-                    theme::WARN
-                } else {
-                    theme::TEXT_DIM
-                }),
-            );
+                };
+                let block_all = state.enabled && state.mode == FirewallMode::BlockAll;
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add_enabled(can_change, crate::views::tone_button("Reset", Tone::Danger))
+                        .on_hover_text(
+                            "Restore defaults. All currently blocked apps will be unblocked.",
+                        )
+                        .on_disabled_hover_text(NEEDS_ADMIN)
+                        .clicked()
+                    {
+                        self.pending = Some(Pending::Reset);
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(if block_all {
+                                    format!("\u{26a0} {text}")
+                                } else {
+                                    text
+                                })
+                                .color(if block_all {
+                                    theme::DANGER
+                                } else {
+                                    theme::TEXT_SOFT
+                                }),
+                            )
+                            .wrap(),
+                        );
+                    });
+                });
+            });
         });
-
         // ---- pending Ask-to-connect prompts (the popup comes in M10)
         if !ask.is_empty() {
             ui.add_space(6.0);
@@ -342,7 +355,7 @@ impl FirewallView {
             empty(ui, "No apps in this list.");
         }
         let info_of = |k: &str| apps.iter().find(|a| a.path == k);
-        if self.selected.as_ref().is_none_or(|s| !keys.contains(s)) {
+        if self.selected.as_ref().is_none_or(|s| !keys.contains(s)) && !self.selection_cleared {
             self.selected = keys.first().cloned();
         }
         // Fixed rectangles: the table never pushes the detail pane (or the window) wider;
@@ -547,88 +560,195 @@ impl FirewallView {
                             traffic.get(&k).copied().unwrap_or((0, 0)),
                             &my_conns,
                         );
+                    } else {
+                        crate::views::empty_state(
+                            ui,
+                            "APP / NONE",
+                            "No app selected",
+                            "Select an app in the list to see its details and connections.",
+                            &[],
+                        );
                     }
                 },
             );
         }
         if let Some(k) = select {
             self.selected = Some(k);
-        }
-
-        self.dialogs(ui, be);
-    }
-
-    fn dialogs(&mut self, ui: &mut egui::Ui, be: &Backend) {
-        if let Some(mode) = self.confirm_mode {
-            let (title, desc) = mode_text(mode);
-            let mut close = false;
-            egui::Window::new(format!("Switch to {title}?"))
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ui.ctx(), |ui| {
-                    ui.set_max_width(420.0);
-                    ui.label(desc);
-                    ui.add_space(8.0);
-                    if ui
-                        .button("Use current firewall rules")
-                        .on_hover_text("All currently blocked apps will stay blocked.")
-                        .clicked()
-                    {
-                        be.send(Request::SetMode {
-                            mode,
-                            keep_rules: true,
-                        });
-                        close = true;
-                    }
-                    if ui
-                        .button("Restore defaults")
-                        .on_hover_text("All currently blocked apps will be unblocked.")
-                        .clicked()
-                    {
-                        be.send(Request::SetMode {
-                            mode,
-                            keep_rules: false,
-                        });
-                        close = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
-            if close {
-                self.confirm_mode = None;
-            }
-        }
-        if self.confirm_reset {
-            let mut close = false;
-            egui::Window::new("Reset firewall rules?")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ui.ctx(), |ui| {
-                    ui.label("Restore defaults. All currently blocked apps will be unblocked.");
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("Reset").color(theme::TEXT))
-                                    .fill(theme::DANGER.gamma_multiply(0.6)),
-                            )
-                            .clicked()
-                        {
-                            be.send(Request::ResetFirewall);
-                            close = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            close = true;
-                        }
-                    });
-                });
-            if close {
-                self.confirm_reset = false;
-            }
+            self.selection_cleared = false;
         }
     }
+
+    /// Ask for a firewall change: mode changes always get the "keep current rules?" question,
+    /// and anything that would block all traffic gets the Block All confirmation
+    /// ([`blocks_all_traffic`]). Other changes are sent at once.
+    pub fn request(&mut self, a: FwAction, enabled: bool, mode: FirewallMode, be: &Backend) {
+        match a {
+            FwAction::Mode(m) if m != mode => self.pending = Some(Pending::Mode(m)),
+            FwAction::Mode(_) => {}
+            FwAction::Enable(_) if blocks_all_traffic(enabled, mode, a) => {
+                self.pending = Some(Pending::Enable)
+            }
+            FwAction::Enable(on) if on != enabled => be.send(Request::SetFirewallEnabled { on }),
+            FwAction::Enable(_) => {}
+        }
+    }
+
+    /// An app is selected (its detail pane is open).
+    pub fn has_selection(&self) -> bool {
+        self.selected.is_some()
+    }
+
+    /// A confirmation dialog is open.
+    pub fn dialog_open(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Clear the selected app (Esc); false if nothing was selected.
+    pub fn clear_selection(&mut self) -> bool {
+        self.selection_cleared = true;
+        self.selected.take().is_some()
+    }
+
+    /// The firewall confirmations. Drawn every frame by the window whatever the tab, so the top
+    /// bar and the tray can ask too.
+    pub fn dialogs(&mut self, ctx: &egui::Context, be: &Backend) {
+        use crate::views::{confirm, Choice, Kind};
+        let Some(p) = self.pending else {
+            return;
+        };
+        let choice = match p {
+            Pending::Mode(mode) => {
+                let (title, desc) = mode_text(mode);
+                if mode == FirewallMode::BlockAll {
+                    confirm(
+                        ctx,
+                        "fw-mode",
+                        "CONFIRM / BLOCK ALL",
+                        "Block all network traffic?",
+                        desc,
+                        Some(BLOCK_ALL_WARNING),
+                        &[
+                            (
+                                "Block all traffic",
+                                "Keep the current rules: blocked apps stay blocked after you leave Block All.",
+                                Kind::Danger,
+                            ),
+                            (
+                                "Block all, restore defaults",
+                                "All currently blocked apps will be unblocked when you leave Block All.",
+                                Kind::Secondary,
+                            ),
+                        ],
+                    )
+                } else {
+                    confirm(
+                        ctx,
+                        "fw-mode",
+                        "CONFIRM / MODE",
+                        &format!("Switch to {title}?"),
+                        desc,
+                        None,
+                        &[
+                            (
+                                "Use current firewall rules",
+                                "All currently blocked apps will stay blocked.",
+                                Kind::Primary,
+                            ),
+                            (
+                                "Restore defaults",
+                                "All currently blocked apps will be unblocked.",
+                                Kind::Secondary,
+                            ),
+                        ],
+                    )
+                }
+                .inspect(|c| {
+                    if let Choice::Button(i) = c {
+                        be.send(Request::SetMode {
+                            mode,
+                            keep_rules: *i == 0,
+                        });
+                    }
+                })
+            }
+            Pending::Enable => confirm(
+                ctx,
+                "fw-enable",
+                "CONFIRM / BLOCK ALL",
+                "Turn the firewall on in Block All mode?",
+                "Block All is the current firewall mode.",
+                Some(BLOCK_ALL_WARNING),
+                &[("Block all traffic", "", Kind::Danger)],
+            )
+            .inspect(|c| {
+                if let Choice::Button(_) = c {
+                    be.send(Request::SetFirewallEnabled { on: true });
+                }
+            }),
+            Pending::Reset => confirm(
+                ctx,
+                "fw-reset",
+                "CONFIRM / RESET",
+                "Reset firewall rules?",
+                "Restore defaults. All currently blocked apps will be unblocked.",
+                None,
+                &[("Reset", "", Kind::Danger)],
+            )
+            .inspect(|c| {
+                if let Choice::Button(_) = c {
+                    be.send(Request::ResetFirewall);
+                }
+            }),
+        };
+        if choice.is_some() {
+            self.pending = None;
+        }
+    }
+}
+
+const NEEDS_ADMIN: &str = "Needs administrator rights";
+
+const BLOCK_ALL_WARNING: &str = "Every app loses network access, including remote sessions \
+     (RDP, remote monitoring). Only loopback and the essential system services keep working.";
+
+/// A change asked for by a firewall control (top bar, Firewall page, tray).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FwAction {
+    Mode(FirewallMode),
+    Enable(bool),
+}
+
+/// A confirmation waiting for an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pending {
+    Mode(FirewallMode),
+    /// Turn the firewall on while the mode is Block All.
+    Enable,
+    Reset,
+}
+
+/// Would `a` block all traffic, starting from the firewall state (`enabled`, `mode`)? Those
+/// actions are confirmed first (brief: "Ask for confirmation before any action that blocks all
+/// traffic"): switching to Block All, and turning the firewall on while the mode is Block All.
+pub fn blocks_all_traffic(enabled: bool, mode: FirewallMode, a: FwAction) -> bool {
+    match a {
+        FwAction::Mode(m) => m == FirewallMode::BlockAll && mode != FirewallMode::BlockAll,
+        FwAction::Enable(on) => on && !enabled && mode == FirewallMode::BlockAll,
+    }
+}
+
+/// The firewall state as a badge: word and tone.
+pub fn status_badge(enabled: bool, mode: FirewallMode) -> (&'static str, Tone) {
+    match (enabled, mode) {
+        (false, _) => ("Firewall off", Tone::Muted),
+        (true, FirewallMode::BlockAll) => ("Block all", Tone::Danger),
+        (true, _) => ("Firewall on", Tone::Ok),
+    }
+}
+
+/// Display name of a mode.
+pub fn mode_name(m: FirewallMode) -> &'static str {
+    mode_text(m).0
 }
 
 /// Selected app: identity, rule, traffic and its current connections.
@@ -833,6 +953,34 @@ fn block_switch(ui: &mut egui::Ui, label: &str, blocked: bool, enabled: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_actions_that_block_all_traffic_need_the_block_all_confirmation() {
+        use FirewallMode::*;
+        let b = blocks_all_traffic;
+        // switching to Block All, from any mode, on or off
+        assert!(b(true, ClickToBlock, FwAction::Mode(BlockAll)));
+        assert!(b(true, AskToConnect, FwAction::Mode(BlockAll)));
+        assert!(b(false, ClickToBlock, FwAction::Mode(BlockAll)));
+        // turning the firewall on while the mode is Block All
+        assert!(b(false, BlockAll, FwAction::Enable(true)));
+        // nothing else blocks all traffic
+        assert!(!b(true, BlockAll, FwAction::Mode(BlockAll)));
+        assert!(!b(true, BlockAll, FwAction::Mode(ClickToBlock)));
+        assert!(!b(true, ClickToBlock, FwAction::Mode(AskToConnect)));
+        assert!(!b(true, BlockAll, FwAction::Enable(false)));
+        assert!(!b(false, ClickToBlock, FwAction::Enable(true)));
+        assert!(!b(true, BlockAll, FwAction::Enable(true)));
+    }
+
+    #[test]
+    fn status_badge_names_the_state_not_the_action() {
+        use FirewallMode::*;
+        assert_eq!(status_badge(true, ClickToBlock), ("Firewall on", Tone::Ok));
+        assert_eq!(status_badge(true, AskToConnect), ("Firewall on", Tone::Ok));
+        assert_eq!(status_badge(true, BlockAll), ("Block all", Tone::Danger));
+        assert_eq!(status_badge(false, BlockAll), ("Firewall off", Tone::Muted));
+    }
 
     #[test]
     fn rows_do_not_move_while_the_pointer_is_over_the_table() {

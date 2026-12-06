@@ -147,8 +147,20 @@ pub fn label(text: impl Into<String>) -> RichText {
         .color(TEXT_DIM)
 }
 
+/// A bundled font with hinting off. With hinting on, egui 0.38 (skrifa) failed to draw some
+/// Inter/Cascadia glyphs at some sizes and sub-pixel offsets, and caches the failure: letters
+/// went missing for the rest of the session (seen in the restyle on both renderers, e.g.
+/// "Bloc  all t affic"). The unhinted outlines are drawn reliably and look the same at these
+/// sizes.
 fn font(name: &str, bytes: &'static [u8]) -> (String, Arc<FontData>) {
-    (name.to_string(), Arc::new(FontData::from_static(bytes)))
+    let tweak = egui::FontTweak {
+        hinting: Some(false),
+        ..Default::default()
+    };
+    (
+        name.to_string(),
+        Arc::new(FontData::from_static(bytes).tweak(tweak)),
+    )
 }
 
 /// Bundled fonts (assets/fonts/README.md): Inter for text, Cascadia Mono for numbers and

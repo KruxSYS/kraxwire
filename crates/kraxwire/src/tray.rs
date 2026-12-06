@@ -124,7 +124,7 @@ mod imp {
                 ),
                 (
                     FirewallMode::BlockAll,
-                    CheckMenuItem::with_id("mode-block", "Block All", true, false, None),
+                    CheckMenuItem::with_id("mode-block", "Block All\u{2026}", true, false, None),
                 ),
             ];
             let firewall = Submenu::with_items(

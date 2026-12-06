@@ -511,30 +511,30 @@ impl SettingsView {
     }
 
     fn dialogs(&mut self, ui: &mut egui::Ui, be: &Backend) {
+        use crate::views::{confirm, Choice, Kind};
         let Some((before, what)) = self.confirm_clear else {
             return;
         };
-        let mut close = false;
-        egui::Window::new("Clear history?")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ui.ctx(), |ui| {
-                ui.label(format!("All traffic history {what} will be deleted."));
-                ui.horizontal(|ui| {
-                    if ui.button("Clear").clicked() {
-                        be.send(Request::ClearHistory { before });
-                        self.notice = Some(("History cleared.".into(), false));
-                        close = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
-            });
-        if close {
+        if let Some(c) = confirm(
+            ui.ctx(),
+            "clear-history",
+            "CONFIRM / CLEAR HISTORY",
+            "Clear history?",
+            &format!("All traffic history {what} will be deleted."),
+            None,
+            &[("Clear", "", Kind::Danger)],
+        ) {
+            if c == Choice::Button(0) {
+                be.send(Request::ClearHistory { before });
+                self.notice = Some(("History cleared.".into(), false));
+            }
             self.confirm_clear = None;
         }
+    }
+
+    /// A confirmation dialog is open.
+    pub fn dialog_open(&self) -> bool {
+        self.confirm_clear.is_some()
     }
 }
 

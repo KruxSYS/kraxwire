@@ -27,6 +27,8 @@ use eframe::egui::{
 use kraxwire_core::ipc::{FirewallMode, Request};
 use popups::{PopupAction, Popups};
 use tray::{Tray, TrayAction, TrayView};
+use views::firewall::FwAction;
+use views::Tone;
 
 struct KraxApp {
     backend: Backend,
@@ -50,6 +52,10 @@ struct KraxApp {
     relaunched_elevated: bool,
     /// Graph scale/auto-scale defaults from the settings were applied.
     graph_defaults_applied: bool,
+    /// Tab to return to when Settings is closed with Esc.
+    prev_tab: Tab,
+    /// Some widget had keyboard focus last frame (Esc then only leaves that widget).
+    had_focus: bool,
 }
 
 impl KraxApp {
@@ -88,11 +94,16 @@ impl KraxApp {
             start_hidden,
             quitting: false,
             graph_defaults_applied: false,
+            prev_tab: Tab::Graph,
+            had_focus: false,
             relaunched_elevated: std::env::args().any(|a| a == backend::RELAUNCHED_ELEVATED),
         }
     }
 
     fn go(&mut self, tab: Tab) {
+        if tab == Tab::Settings && self.tab != Tab::Settings {
+            self.prev_tab = self.tab;
+        }
         self.tab = tab;
         self.backend.set_wants(|w| w.tab = tab);
     }
@@ -161,13 +172,31 @@ impl KraxApp {
                 }
             }
             TrayAction::ShowWindow => self.show_window(ctx),
-            TrayAction::Firewall(on) => self.backend.send(Request::SetFirewallEnabled { on }),
-            TrayAction::Mode(mode) => {
-                // Same as the firewall page's "Use current firewall rules".
-                self.backend.send(Request::SetMode {
-                    mode,
-                    keep_rules: true,
-                })
+            TrayAction::Firewall(on) => {
+                let (enabled, mode) = self.fw_state();
+                if views::firewall::blocks_all_traffic(enabled, mode, FwAction::Enable(on)) {
+                    // Confirm in the main window, brought to the front with the dialog open.
+                    let be = self.backend.clone();
+                    self.firewall
+                        .request(FwAction::Enable(on), enabled, mode, &be);
+                    self.show_window(ctx);
+                } else {
+                    self.backend.send(Request::SetFirewallEnabled { on })
+                }
+            }
+            TrayAction::Mode(m) => {
+                let (enabled, mode) = self.fw_state();
+                if views::firewall::blocks_all_traffic(enabled, mode, FwAction::Mode(m)) {
+                    let be = self.backend.clone();
+                    self.firewall.request(FwAction::Mode(m), enabled, mode, &be);
+                    self.show_window(ctx);
+                } else {
+                    // Same as the firewall page's "Use current firewall rules".
+                    self.backend.send(Request::SetMode {
+                        mode: m,
+                        keep_rules: true,
+                    })
+                }
             }
             TrayAction::Snooze(secs) => self.backend.send(Request::SetSnooze {
                 until: secs.map(|s| backend::now_s() + s),
@@ -255,90 +284,187 @@ impl KraxApp {
         }
     }
 
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
-        let (unread, status, conn) = {
-            let m = self.backend.model();
-            (m.unread, m.status.clone(), m.conn.clone())
-        };
-        ui.horizontal(|ui| {
-            ui.set_min_height(48.0);
-            ui.add_space(12.0);
-            ui.label(
-                RichText::new("KRAXWIRE")
-                    .font(theme::heading(22.0))
-                    .color(theme::ACCENT),
+    /// Firewall (enabled, mode) as last reported; (true, Click to Block) before the first status.
+    fn fw_state(&self) -> (bool, FirewallMode) {
+        self.backend
+            .model()
+            .status
+            .as_ref()
+            .map(|s| (s.firewall_enabled, s.mode))
+            .unwrap_or((true, FirewallMode::ClickToBlock))
+    }
+
+    /// One top-bar tab: mono index, icon and label. Active: selected fill, cyan index/icon and a
+    /// 2 px cyan underline. Hover: line-2 box. Focus: cyan ring. Tooltip names the shortcut.
+    fn tab_button(
+        ui: &mut egui::Ui,
+        tab: Tab,
+        idx: usize,
+        label: &str,
+        selected: bool,
+        compact: bool,
+        unread: u64,
+    ) -> egui::Response {
+        let label_g =
+            ui.painter()
+                .layout_no_wrap(label.to_string(), theme::mono_strong(12.5), theme::TEXT);
+        let idx_txt = format!("{idx:02}");
+        let idx_w = if compact { 0.0 } else { 22.0 };
+        let badge_txt = (unread > 0).then(|| {
+            if unread > 99 {
+                "99+".to_string()
+            } else {
+                unread.to_string()
+            }
+        });
+        let badge_w = badge_txt
+            .as_ref()
+            .map(|t| 10.0 + 7.5 * t.len() as f32)
+            .unwrap_or(0.0);
+        let w = 14.0 + idx_w + 18.0 + 8.0 + label_g.size().x + badge_w + 14.0;
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, TOPBAR_H), Sense::click());
+        let p = ui.painter();
+        let hovered = resp.hovered();
+        if selected {
+            p.rect_filled(rect, 0, theme::SELECTED);
+            p.rect_filled(
+                egui::Rect::from_min_max(
+                    Pos2::new(rect.left(), rect.bottom() - 2.0),
+                    rect.right_bottom(),
+                ),
+                0,
+                theme::ACCENT,
             );
-            ui.add_space(28.0);
-            for (tab, label) in [
-                (Tab::Graph, "GRAPH"),
-                (Tab::Usage, "USAGE"),
-                (Tab::Firewall, "FIREWALL"),
-                (Tab::Alerts, "ALERTS"),
-            ] {
-                let selected = self.tab == tab;
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(112.0, 48.0), Sense::click());
-                let c = if selected {
-                    theme::TEXT
-                } else if resp.hovered() {
-                    theme::TEXT.gamma_multiply(0.85)
+        } else if hovered {
+            p.rect_stroke(
+                rect.shrink2(Vec2::new(1.0, 8.0)),
+                0,
+                Stroke::new(1.0, theme::LINE_2),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let fg = if selected || hovered {
+            theme::TEXT
+        } else {
+            theme::TEXT_DIM
+        };
+        let mut x = rect.left() + 14.0;
+        let cy = rect.center().y;
+        if !compact {
+            p.text(
+                Pos2::new(x, cy),
+                egui::Align2::LEFT_CENTER,
+                &idx_txt,
+                theme::mono(11.0),
+                if selected {
+                    theme::ACCENT
                 } else {
                     theme::TEXT_DIM
-                };
-                if selected {
-                    ui.painter().rect_filled(rect, 0, theme::BG);
-                    ui.painter().line_segment(
-                        [rect.left_bottom(), rect.right_bottom()],
-                        Stroke::new(3.0, theme::ACCENT),
-                    );
-                }
-                let icon = egui::Rect::from_center_size(
-                    Pos2::new(rect.left() + 24.0, rect.center().y),
-                    Vec2::splat(16.0),
+                },
+            );
+            x += idx_w;
+        }
+        let icon = egui::Rect::from_min_size(Pos2::new(x, cy - 8.0), Vec2::splat(16.0));
+        Self::tab_icon(ui, tab, icon, if selected { theme::ACCENT } else { fg });
+        x += 18.0 + 8.0;
+        ui.painter().galley_with_override_text_color(
+            Pos2::new(x, cy - label_g.size().y / 2.0),
+            label_g.clone(),
+            fg,
+        );
+        x += label_g.size().x + 6.0;
+        if let Some(t) = badge_txt {
+            let r =
+                egui::Rect::from_min_size(Pos2::new(x, cy - 9.0), Vec2::new(badge_w - 4.0, 18.0));
+            ui.painter().rect_filled(r, 0, theme::DANGER);
+            ui.painter().text(
+                r.center(),
+                egui::Align2::CENTER_CENTER,
+                t,
+                theme::mono_strong(11.0),
+                theme::ON_DANGER,
+            );
+        }
+        theme::focus_ring(ui, &resp);
+        let tip = match tab {
+            Tab::Alerts if unread > 0 => format!("{label} \u{2013} {unread} unread (Ctrl+{idx})"),
+            _ => format!("{} (Ctrl+{idx})", title_case(label)),
+        };
+        resp.on_hover_text(tip)
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        let (unread, status, conn, can_change, snooze, incognito) = {
+            let m = self.backend.model();
+            (
+                m.unread,
+                m.status.clone(),
+                m.conn.clone(),
+                m.can_change,
+                m.settings
+                    .as_ref()
+                    .and_then(|s| s.snooze_until)
+                    .filter(|u| *u > backend::now_s()),
+                m.settings.as_ref().is_some_and(|s| s.incognito),
+            )
+        };
+        let width = ui.available_width();
+        let compact = width < COMPACT_W;
+        let tiny = width < TINY_W;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.set_min_height(TOPBAR_H);
+            ui.add_space(14.0);
+            theme::logo(ui, 26.0).on_hover_text(format!(
+                "Kraxwire {} by KruxSYS",
+                theme::VERSION
+            ));
+            if !tiny {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("KRAXWIRE")
+                        .font(theme::semibold(16.0))
+                        .extra_letter_spacing(1.5)
+                        .color(theme::TEXT),
                 );
-                Self::tab_icon(ui, tab, icon, if selected { theme::ACCENT } else { c });
-                ui.painter().text(
-                    Pos2::new(rect.left() + 40.0, rect.center().y),
-                    egui::Align2::LEFT_CENTER,
+            }
+            ui.add_space(if compact { 12.0 } else { 24.0 });
+            for (i, (tab, label)) in TABS.iter().enumerate() {
+                let r = Self::tab_button(
+                    ui,
+                    *tab,
+                    i + 1,
                     label,
-                    theme::condensed(14.0),
-                    c,
+                    self.tab == *tab,
+                    compact,
+                    if *tab == Tab::Alerts { unread } else { 0 },
                 );
-                if tab == Tab::Alerts && unread > 0 {
-                    let b = Pos2::new(icon.right() + 1.0, icon.top() + 1.0);
-                    let txt = if unread > 99 {
-                        "99+".to_string()
-                    } else {
-                        unread.to_string()
-                    };
-                    let w = 8.0 + 6.0 * txt.len() as f32;
-                    ui.painter().rect_filled(
-                        egui::Rect::from_center_size(b, Vec2::new(w, 15.0)),
-                        7,
-                        theme::DANGER,
-                    );
-                    ui.painter().text(
-                        b,
-                        egui::Align2::CENTER_CENTER,
-                        txt,
-                        theme::condensed(10.5),
-                        theme::ON_DANGER,
-                    );
-                }
-                if resp.clicked() {
-                    self.tab = tab;
-                    self.backend.set_wants(|w| w.tab = tab);
+                if r.clicked() {
+                    self.go(*tab);
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 ui.add_space(8.0);
                 // settings gear
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(40.0, 48.0), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(40.0, TOPBAR_H), Sense::click());
                 let on = self.tab == Tab::Settings;
                 if on {
-                    ui.painter().rect_filled(rect, 0, theme::BG);
-                    ui.painter().line_segment(
-                        [rect.left_bottom(), rect.right_bottom()],
-                        Stroke::new(3.0, theme::ACCENT),
+                    ui.painter().rect_filled(rect, 0, theme::SELECTED);
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_max(
+                            Pos2::new(rect.left(), rect.bottom() - 2.0),
+                            rect.right_bottom(),
+                        ),
+                        0,
+                        theme::ACCENT,
+                    );
+                } else if resp.hovered() {
+                    ui.painter().rect_stroke(
+                        rect.shrink2(Vec2::new(1.0, 8.0)),
+                        0,
+                        Stroke::new(1.0, theme::LINE_2),
+                        egui::StrokeKind::Inside,
                     );
                 }
                 let c = if on {
@@ -354,77 +480,203 @@ impl KraxApp {
                     egui::Rect::from_center_size(rect.center(), Vec2::splat(18.0)),
                     c,
                 );
-                if resp.on_hover_text("Settings").clicked() {
+                theme::focus_ring(ui, &resp);
+                if resp.on_hover_text("Settings (Ctrl+,)").clicked() {
                     self.go(Tab::Settings);
                 }
-                ui.add_space(8.0);
-                let (txt, col) = match (&conn, &status) {
-                    (Some(Conn::Connected) | Some(Conn::Demo), Some(s)) => {
-                        let mode = match s.mode {
-                            FirewallMode::ClickToBlock => "Click to Block",
-                            FirewallMode::AskToConnect => "Ask to Connect",
-                            FirewallMode::BlockAll => "Block All",
-                        };
-                        if s.firewall_enabled {
-                            (
-                                format!("\u{25cf} Firewall: {mode}"),
-                                if s.mode == FirewallMode::BlockAll {
-                                    theme::DANGER
-                                } else {
-                                    theme::ACCENT
-                                },
-                            )
-                        } else {
-                            ("\u{25cb} Firewall off".to_string(), theme::TEXT_DIM)
-                        }
-                    }
-                    (Some(Conn::ServiceNotRunning), _) => {
-                        ("\u{25cf} Service offline".to_string(), theme::DANGER)
-                    }
-                    _ => ("\u{25cb} Connecting\u{2026}".to_string(), theme::TEXT_DIM),
-                };
-                let r = ui.add(
-                    egui::Label::new(RichText::new(txt).font(theme::medium(13.5)).color(col))
-                        .sense(Sense::click()),
-                );
-                if r.on_hover_text("Open the firewall page").clicked() {
-                    self.tab = Tab::Firewall;
-                    self.backend.set_wants(|w| w.tab = Tab::Firewall);
-                }
-                if let Some(snooze) = self
-                    .backend
-                    .model()
-                    .settings
-                    .as_ref()
-                    .and_then(|s| s.snooze_until)
-                    .filter(|u| *u > backend::now_s())
-                {
-                    ui.add_space(12.0);
-                    ui.label(
-                        RichText::new(format!("Snoozed until {}", theme::hm(snooze)))
-                            .color(theme::WARN),
-                    );
-                }
-                // "Pause recording" silently drops history, so it must be visible.
-                let incognito = self
-                    .backend
-                    .model()
-                    .settings
-                    .as_ref()
-                    .is_some_and(|s| s.incognito);
+                ui.add_space(6.0);
+                self.firewall_control(ui, &conn, &status, can_change, compact);
                 if incognito {
-                    ui.add_space(12.0);
-                    ui.label(RichText::new("Recording paused").color(theme::WARN))
+                    ui.add_space(6.0);
+                    crate::views::badge(ui, if compact { "Paused" } else { "Recording paused" }, Tone::Warn)
                         .on_hover_text(
                             "The graph stays live, but no traffic is stored. \
                              Untick Pause recording in the tray menu to resume.",
                         );
                 }
+                if let Some(u) = snooze {
+                    ui.add_space(6.0);
+                    crate::views::badge(
+                        ui,
+                        &if compact {
+                            "Snoozed".to_string()
+                        } else {
+                            format!("Snoozed until {}", theme::hm(u))
+                        },
+                        Tone::Warn,
+                    )
+                    .on_hover_text(format!(
+                        "Alert popups are snoozed until {}. Change it in Settings or the tray menu.",
+                        theme::date_time(u)
+                    ));
+                }
             });
         });
     }
 
-    /// Read-only banner with the "Restart as administrator" action (never fail silently).
+    /// The firewall state badge (opens the Firewall page) and, separately, the mode menu
+    /// (`restyle-plan.md` S6). Changes go through the firewall page's confirmations.
+    fn firewall_control(
+        &mut self,
+        ui: &mut egui::Ui,
+        conn: &Option<Conn>,
+        status: &Option<kraxwire_core::ipc::Status>,
+        can_change: bool,
+        compact: bool,
+    ) {
+        let connected = matches!(conn, Some(Conn::Connected) | Some(Conn::Demo));
+        let Some(s) = status.as_ref().filter(|_| connected) else {
+            let (t, tone) = match conn {
+                Some(Conn::ServiceNotRunning) => ("Service offline", Tone::Danger),
+                Some(Conn::Error(_)) => ("Service error", Tone::Danger),
+                _ => ("Connecting", Tone::Muted),
+            };
+            crate::views::badge(ui, t, tone);
+            return;
+        };
+        let (enabled, mode) = (s.firewall_enabled, s.mode);
+        // right-to-left: the mode menu first, then the state badge to its left
+        let mode_name = views::firewall::mode_name(mode);
+        let btn_text = if compact {
+            RichText::new("Mode \u{25be}").font(theme::mono(12.0))
+        } else {
+            RichText::new(format!("Mode: {mode_name} \u{25be}")).font(theme::mono(12.0))
+        };
+        let be = self.backend.clone();
+        let mut action: Option<FwAction> = None;
+        let mut open_page = false;
+        let mut elevate = false;
+        let menu = egui::containers::menu::MenuButton::new(btn_text)
+            .config(
+                egui::containers::menu::MenuConfig::new()
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+            )
+            .ui(ui, |ui| {
+                ui.set_min_width(300.0);
+                ui.label(theme::label("Firewall mode"));
+                for m in [
+                    FirewallMode::ClickToBlock,
+                    FirewallMode::AskToConnect,
+                    FirewallMode::BlockAll,
+                ] {
+                    let (title, desc) = views::firewall::mode_text(m);
+                    let r = ui
+                        .add_enabled(
+                            can_change && enabled,
+                            egui::RadioButton::new(
+                                m == mode,
+                                if m == FirewallMode::BlockAll {
+                                    format!("{title}\u{2026}")
+                                } else {
+                                    title.to_string()
+                                },
+                            ),
+                        )
+                        .on_hover_text(desc)
+                        .on_disabled_hover_text(if can_change {
+                            "Turn the firewall on to change the mode"
+                        } else {
+                            "Needs administrator rights"
+                        });
+                    if r.clicked() {
+                        action = Some(FwAction::Mode(m));
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                let txt = if enabled {
+                    "Turn firewall off"
+                } else if mode == FirewallMode::BlockAll {
+                    "Turn firewall on (Block All)\u{2026}"
+                } else {
+                    "Turn firewall on"
+                };
+                if ui
+                    .add_enabled(can_change, egui::Button::new(txt).frame(false))
+                    .on_disabled_hover_text("Needs administrator rights")
+                    .clicked()
+                {
+                    action = Some(FwAction::Enable(!enabled));
+                    ui.close();
+                }
+                if !can_change {
+                    ui.separator();
+                    ui.label(
+                        RichText::new("\u{26a0} Changing the firewall needs administrator rights.")
+                            .color(theme::WARN),
+                    );
+                    if ui.button("Restart as administrator").clicked() {
+                        elevate = true;
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui
+                    .add(egui::Button::new("Open firewall page").frame(false))
+                    .clicked()
+                {
+                    open_page = true;
+                    ui.close();
+                }
+            });
+        menu.0
+            .on_hover_text(format!("Firewall mode: {mode_name}. Click to change it."));
+        let (t, tone) = views::firewall::status_badge(enabled, mode);
+        if crate::views::badge_button(ui, t, tone)
+            .on_hover_text("Open the firewall page")
+            .clicked()
+        {
+            open_page = true;
+        }
+        if let Some(a) = action {
+            self.firewall.request(a, enabled, mode, &be);
+        }
+        if open_page {
+            self.go(Tab::Firewall);
+        }
+        if elevate {
+            self.elevate(ui.ctx());
+        }
+    }
+
+    fn elevate(&mut self, ctx: &egui::Context) {
+        match backend::relaunch_elevated() {
+            Ok(()) => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close)
+            }
+            Err(e) => self.notice = Some(format!("Could not restart elevated: {e}")),
+        }
+    }
+
+    /// A banner strip: tone bar on the left, ⚠ and one sentence, then the direct action.
+    fn banner(ui: &mut egui::Ui, tone: Tone, add: impl FnOnce(&mut egui::Ui)) {
+        let r = egui::Frame::new()
+            .fill(if tone == Tone::Warn {
+                theme::WARN_BG
+            } else {
+                theme::PANEL
+            })
+            .inner_margin(egui::Margin {
+                left: 14,
+                right: 10,
+                top: 6,
+                bottom: 6,
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(add);
+            });
+        let rect = r.response.rect;
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())),
+            0,
+            tone.color(),
+        );
+    }
+
+    /// Read-only banner with "Restart as administrator", and error notices (never fail
+    /// silently). The service-offline state is shown in the body instead (see `ui`).
     fn banners(&mut self, ui: &mut egui::Ui) {
         let (can_change, forbidden, error, conn) = {
             let m = self.backend.model();
@@ -432,54 +684,98 @@ impl KraxApp {
         };
         let connected = matches!(conn, Some(Conn::Connected) | Some(Conn::Demo));
         if connected && (!can_change || forbidden) {
-            egui::Frame::new().fill(theme::WARN_BG).inner_margin(6.0).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    if self.relaunched_elevated && !can_change {
-                        // Restarting did not help: Windows handed out the same rights again.
-                        ui.label(RichText::new("\u{26a0} Read-only: Windows started Kraxwire without administrator rights. User Account Control may be turned off for this account; start Kraxwire from an elevated prompt or sign in as an administrator.").color(theme::TEXT));
-                    } else {
-                    ui.label(RichText::new("\u{26a0} Read-only: changing firewall rules or answering connection prompts needs administrator rights.").color(theme::TEXT));
-                    }
-                    if !self.relaunched_elevated && ui.button("Restart as administrator").clicked() {
-                        match backend::relaunch_elevated() {
-                            Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-                            Err(e) => self.notice = Some(format!("Could not restart elevated: {e}")),
-                        }
-                    }
+            let mut elevate = false;
+            Self::banner(ui, Tone::Warn, |ui| {
+                ui.label(RichText::new("\u{26a0}").color(theme::WARN));
+                let text = if self.relaunched_elevated && !can_change {
+                    // Restarting did not help: Windows handed out the same rights again.
+                    "Read-only: Windows started Kraxwire without administrator rights. User Account Control may be turned off for this account; start Kraxwire from an elevated prompt or sign in as an administrator."
+                } else {
+                    "Read-only: changing firewall rules or answering connection prompts needs administrator rights."
+                };
+                let room =
+                    ui.available_width() - if self.relaunched_elevated { 0.0 } else { 190.0 };
+                ui.allocate_ui(Vec2::new(room.max(100.0), 20.0), |ui| {
+                    ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT)).truncate())
+                        .on_hover_text(text);
                 });
-            });
-        }
-        if matches!(conn, Some(Conn::ServiceNotRunning)) {
-            egui::Frame::new()
-                .fill(theme::WARN_BG)
-                .inner_margin(6.0)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("\u{26a0} The Kraxwire service is not running.")
-                                .color(theme::TEXT),
-                        );
-                        if ui.button("Start service").clicked() {
-                            if let Err(e) = backend::start_service_elevated() {
-                                self.notice = Some(format!("Could not start the service: {e}"));
-                            }
+                if !self.relaunched_elevated {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(crate::views::tone_button(
+                                "Restart as administrator",
+                                Tone::Warn,
+                            ))
+                            .clicked()
+                        {
+                            elevate = true;
                         }
                     });
-                });
+                }
+            });
+            if elevate {
+                self.elevate(&ui.ctx().clone());
+            }
         }
         let msg = self.notice.clone().or(error.filter(|_| !forbidden));
         if let Some(n) = msg {
-            egui::Frame::new().inner_margin(6.0).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(n).color(theme::DANGER));
-                    if ui.small_button("\u{2715}").clicked() {
-                        self.notice = None;
-                        self.backend.model().error = None;
+            let mut dismiss = false;
+            Self::banner(ui, Tone::Danger, |ui| {
+                ui.label(RichText::new("\u{2715}").color(theme::DANGER));
+                let room = ui.available_width() - 40.0;
+                ui.allocate_ui(Vec2::new(room.max(100.0), 20.0), |ui| {
+                    ui.add(egui::Label::new(RichText::new(&n).color(theme::TEXT)).truncate())
+                        .on_hover_text(&n);
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(egui::Button::new("\u{2715}").frame(false))
+                        .on_hover_text("Dismiss")
+                        .clicked()
+                    {
+                        dismiss = true;
                     }
                 });
             });
+            if dismiss {
+                self.notice = None;
+                self.backend.model().error = None;
+            }
+        }
+    }
+
+    /// Body while there is no service to show (offline, error, connecting). Returns true if it
+    /// was drawn instead of the tab.
+    fn service_state(&mut self, ui: &mut egui::Ui) -> bool {
+        let conn = self.backend.model().conn.clone();
+        match conn {
+            Some(Conn::ServiceNotRunning) => {
+                if crate::views::empty_state(
+                    ui,
+                    "STATE / OFFLINE",
+                    "The Kraxwire service is not running",
+                    "Kraxwire needs its background service to record traffic and enforce firewall \
+                     rules. Starting it asks for administrator rights.",
+                    &["Start service"],
+                ) == Some(0)
+                {
+                    if let Err(e) = backend::start_service_elevated() {
+                        self.notice = Some(format!("Could not start the service: {e}"));
+                    }
+                }
+                true
+            }
+            None => {
+                crate::views::empty_state(
+                    ui,
+                    "STATE / CONNECTING",
+                    "Connecting to the Kraxwire service\u{2026}",
+                    "",
+                    &[],
+                );
+                true
+            }
+            _ => false,
         }
     }
 
@@ -488,24 +784,14 @@ impl KraxApp {
             let m = self.backend.model();
             (m.status.clone(), m.conn.clone(), m.can_change)
         };
-        // Right-hand part first, so it always fits; the left part is ellipsized into the rest.
-        let right = format!(
-            "{} \u{00b7} {}",
-            self.renderer,
-            if can_change {
-                "changes allowed"
-            } else {
-                "read-only"
-            }
-        );
         let (dot, left) = match (&conn, &status) {
             (Some(Conn::Connected) | Some(Conn::Demo), Some(s)) => {
                 let demo = matches!(conn, Some(Conn::Demo));
                 (
-                    if demo { theme::OUTGOING } else { theme::ACCENT },
+                    if demo { theme::ACCENT } else { theme::OK },
                     format!(
-                        "{}Service {} \u{00b7} up {} \u{00b7} capture: {} \u{00b7} firewall: {}",
-                        if demo { "Demo backend \u{00b7} " } else { "" },
+                        "{}SERVICE {} \u{00b7} UP {} \u{00b7} CAPTURE {} \u{00b7} FIREWALL {}",
+                        if demo { "DEMO BACKEND \u{00b7} " } else { "" },
                         s.service_version,
                         fmt_uptime(s.uptime_s),
                         s.capture,
@@ -513,32 +799,168 @@ impl KraxApp {
                     ),
                 )
             }
-            (Some(Conn::Error(e)), _) => (theme::DANGER, format!("Service error: {e}")),
-            (Some(Conn::ServiceNotRunning), _) => (
-                theme::DANGER,
-                "Kraxwire service is not running.".to_string(),
-            ),
+            (Some(Conn::Error(e)), _) => (theme::DANGER, format!("SERVICE ERROR: {e}")),
+            (Some(Conn::ServiceNotRunning), _) => {
+                (theme::DANGER, "SERVICE NOT RUNNING".to_string())
+            }
             _ => (
                 theme::TEXT_DIM,
-                "Connecting to the Kraxwire service\u{2026}".to_string(),
+                "CONNECTING TO THE SERVICE\u{2026}".to_string(),
             ),
         };
+        let tip = format!(
+            "Kraxwire {} by KruxSYS\nBuild {} \u{00b7} rev {}\nRenderer: {}\n{}",
+            theme::VERSION,
+            theme::BUILD_DATE,
+            theme::GIT_REV,
+            self.renderer,
+            if can_change {
+                "Changes allowed (administrator)"
+            } else {
+                "Read-only (no administrator rights)"
+            }
+        );
+        let f = theme::mono(11.0);
+        // Right-hand part first, so it always fits; the left part is ellipsized into the rest.
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(
-                egui::Label::new(RichText::new(&right).small().color(theme::TEXT_DIM))
-                    .wrap_mode(egui::TextWrapMode::Extend),
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let mut job = egui::text::LayoutJob::default();
+            let fmt = |c: Color32| egui::TextFormat {
+                font_id: f.clone(),
+                color: c,
+                extra_letter_spacing: 0.6,
+                ..Default::default()
+            };
+            job.append(
+                &format!(
+                    "KRAXWIRE {} \u{00b7} BUILD {} \u{00b7} REV {} \u{00b7} by Krux",
+                    theme::VERSION,
+                    theme::BUILD_DATE,
+                    theme::GIT_REV
+                ),
+                0.0,
+                fmt(theme::TEXT_DIM),
             );
-            ui.add_space(12.0);
+            job.append("SYS", 0.0, fmt(theme::ACCENT));
+            ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend))
+                .on_hover_text(&tip);
+            ui.add_space(16.0);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.label(RichText::new("\u{25cf}").color(dot));
+                ui.spacing_mut().item_spacing.x = 6.0;
+                crate::views::led(ui, dot);
                 ui.add(
-                    egui::Label::new(RichText::new(&left).small().color(theme::TEXT_DIM))
-                        .truncate(),
+                    egui::Label::new(
+                        RichText::new(&left)
+                            .font(f.clone())
+                            .extra_letter_spacing(0.6)
+                            .color(theme::TEXT_DIM),
+                    )
+                    .truncate(),
                 )
                 .on_hover_text(&left);
             });
         });
     }
+
+    /// Keyboard navigation (restyle-plan.md S10): Ctrl+1..4 tabs, Ctrl+, Settings, and Esc to
+    /// leave the topmost thing. Dialogs (modals) and open menus handle Esc themselves.
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        for key in SHORTCUT_KEYS {
+            if ctx.input_mut(|i| {
+                i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key))
+            }) {
+                if let Some(tab) = shortcut_tab(key) {
+                    self.go(tab);
+                }
+            }
+        }
+        let dialog =
+            self.firewall.dialog_open() || self.alerts.dialog_open() || self.settings.dialog_open();
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape) && i.modifiers.is_none());
+        if esc && !dialog && !self.had_focus && !egui::Popup::is_any_open(ctx) {
+            let selection = match self.tab {
+                Tab::Alerts => self.alerts.has_selection(),
+                Tab::Firewall => self.firewall.has_selection(),
+                _ => false,
+            };
+            match esc_action(self.tab, selection) {
+                EscAction::ClearSelection => match self.tab {
+                    Tab::Alerts => self.alerts.clear_selection(),
+                    _ => {
+                        self.firewall.clear_selection();
+                    }
+                },
+                EscAction::LeaveSettings => {
+                    let t = self.prev_tab;
+                    self.go(t);
+                }
+                EscAction::Nothing => {}
+            }
+        }
+    }
+}
+
+const TOPBAR_H: f32 = 52.0;
+/// Status bar height and the body's margin.
+const STATUS_H: f32 = 26.0;
+const BODY_MARGIN: f32 = 12.0;
+/// Below this window width the top bar drops the tab indices and the mode text.
+const COMPACT_W: f32 = 1100.0;
+/// Below this width the wordmark is left out (the mark stays).
+const TINY_W: f32 = 960.0;
+
+const TABS: [(Tab, &str); 4] = [
+    (Tab::Graph, "GRAPH"),
+    (Tab::Usage, "USAGE"),
+    (Tab::Firewall, "FIREWALL"),
+    (Tab::Alerts, "ALERTS"),
+];
+
+const SHORTCUT_KEYS: [egui::Key; 5] = [
+    egui::Key::Num1,
+    egui::Key::Num2,
+    egui::Key::Num3,
+    egui::Key::Num4,
+    egui::Key::Comma,
+];
+
+/// Ctrl+1..4 → the four tabs in top-bar order, Ctrl+, → Settings.
+fn shortcut_tab(key: egui::Key) -> Option<Tab> {
+    Some(match key {
+        egui::Key::Num1 => Tab::Graph,
+        egui::Key::Num2 => Tab::Usage,
+        egui::Key::Num3 => Tab::Firewall,
+        egui::Key::Num4 => Tab::Alerts,
+        egui::Key::Comma => Tab::Settings,
+        _ => return None,
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum EscAction {
+    Nothing,
+    /// Close the detail pane (Alerts, Firewall).
+    ClearSelection,
+    /// Back to the tab Settings was opened from.
+    LeaveSettings,
+}
+
+/// What Esc does once no dialog, menu or focused field takes it.
+fn esc_action(tab: Tab, has_selection: bool) -> EscAction {
+    match tab {
+        Tab::Settings => EscAction::LeaveSettings,
+        Tab::Alerts | Tab::Firewall if has_selection => EscAction::ClearSelection,
+        _ => EscAction::Nothing,
+    }
+}
+
+/// "FIREWALL" → "Firewall".
+fn title_case(s: &str) -> String {
+    let lower = s.to_lowercase();
+    let mut c = lower.chars();
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
 }
 
 fn fmt_uptime(s: u64) -> String {
@@ -622,18 +1044,40 @@ impl eframe::App for KraxApp {
         // The live graph scrolls every second; repaint at least that often.
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(500));
-        egui::Frame::new().fill(theme::TOPBAR).show(ui, |ui| {
+        self.shortcuts(&ctx);
+        let top = egui::Frame::new().fill(theme::TOPBAR).show(ui, |ui| {
             ui.set_width(ui.available_width());
             self.top_bar(ui);
         });
+        let r = top.response.rect;
+        ui.painter().line_segment(
+            [r.left_bottom(), r.right_bottom()],
+            Stroke::new(1.0, theme::LINE),
+        );
         self.banners(ui);
-        let status_h = 32.0;
-        let body_h = (ui.available_height() - status_h).max(0.0);
-        ui.allocate_ui(Vec2::new(ui.available_width(), body_h), |ui| {
-            egui::Frame::new().inner_margin(12.0).show(ui, |ui| {
-                ui.set_min_size(Vec2::new(ui.available_width(), body_h - 24.0));
-                ui.set_max_height(body_h - 24.0);
+        // Fixed rectangles: the status bar is always at the bottom and the body can never push
+        // it out of the window, whatever a view lays out (checked at the 900×560 minimum).
+        let full = ui.max_rect();
+        let body_top = ui.cursor().top();
+        let status_rect =
+            egui::Rect::from_min_max(Pos2::new(full.left(), full.bottom() - STATUS_H), full.max);
+        let body_rect = egui::Rect::from_min_max(
+            Pos2::new(full.left(), body_top),
+            Pos2::new(full.right(), status_rect.top().max(body_top)),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(body_rect.shrink(BODY_MARGIN))
+                .layout(Layout::top_down(Align::Min)),
+            |ui| {
+                ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
+                let inner = body_rect.shrink(BODY_MARGIN);
+                ui.set_min_size(inner.size());
+                ui.set_max_size(inner.size());
                 let be = self.backend.clone();
+                if self.service_state(ui) {
+                    return;
+                }
                 match self.tab {
                     Tab::Graph => self.graph.ui(ui, &be),
                     Tab::Usage => self.usage.ui(ui, &be),
@@ -641,15 +1085,26 @@ impl eframe::App for KraxApp {
                     Tab::Alerts => self.alerts.ui(ui, &be),
                     Tab::Settings => self.settings.ui(ui, &be),
                 }
-            });
-        });
-        egui::Frame::new()
-            .fill(theme::TOPBAR)
-            .inner_margin(egui::Margin::symmetric(8, 3))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
+            },
+        );
+        ui.painter().rect_filled(status_rect, 0, theme::TOPBAR);
+        ui.painter().line_segment(
+            [status_rect.left_top(), status_rect.right_top()],
+            Stroke::new(1.0, theme::LINE),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(status_rect.shrink2(Vec2::new(10.0, 0.0)))
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.set_clip_rect(status_rect.intersect(ui.clip_rect()));
                 self.status_bar(ui);
-            });
+            },
+        );
+        // Confirmations work from every tab (top bar, tray) and sit above everything.
+        let be = self.backend.clone();
+        self.firewall.dialogs(&ctx, &be);
+        self.had_focus = ctx.memory(|m| m.focused().is_some());
     }
 }
 
@@ -780,6 +1235,30 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcuts_map_to_tabs_in_top_bar_order() {
+        use egui::Key;
+        assert_eq!(shortcut_tab(Key::Num1), Some(Tab::Graph));
+        assert_eq!(shortcut_tab(Key::Num2), Some(Tab::Usage));
+        assert_eq!(shortcut_tab(Key::Num3), Some(Tab::Firewall));
+        assert_eq!(shortcut_tab(Key::Num4), Some(Tab::Alerts));
+        assert_eq!(shortcut_tab(Key::Comma), Some(Tab::Settings));
+        assert_eq!(shortcut_tab(Key::Num5), None);
+        // every key the window listens for has a tab, in TABS order
+        for (i, (tab, _)) in TABS.iter().enumerate() {
+            assert_eq!(shortcut_tab(SHORTCUT_KEYS[i]), Some(*tab));
+        }
+    }
+
+    #[test]
+    fn esc_closes_the_detail_pane_then_leaves_settings() {
+        assert_eq!(esc_action(Tab::Alerts, true), EscAction::ClearSelection);
+        assert_eq!(esc_action(Tab::Firewall, true), EscAction::ClearSelection);
+        assert_eq!(esc_action(Tab::Alerts, false), EscAction::Nothing);
+        assert_eq!(esc_action(Tab::Graph, true), EscAction::Nothing);
+        assert_eq!(esc_action(Tab::Settings, false), EscAction::LeaveSettings);
+    }
 
     #[test]
     fn first_window_fits_the_work_area() {

@@ -479,6 +479,114 @@ pub fn empty_state(
     clicked
 }
 
+/// How a dialog button looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Cyan fill: the expected next step.
+    Primary,
+    /// Outlined in the danger tone: blocks traffic or deletes something.
+    Danger,
+    /// Plain control.
+    Secondary,
+}
+
+/// What happened in a [`confirm`] dialog this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Button(usize),
+    /// Cancel, Esc or a click outside the dialog.
+    Cancel,
+}
+
+/// A modal confirmation: dimmed backdrop, a square bracketed panel with a mono code, title,
+/// body, an optional warning line, the given buttons and Cancel. Esc and a click on the backdrop
+/// cancel (the topmost modal consumes Esc, so the window's own Esc handling does not see it).
+pub fn confirm(
+    ctx: &egui::Context,
+    id: &str,
+    code: &str,
+    title: &str,
+    body: &str,
+    warning: Option<&str>,
+    buttons: &[(&str, &str, Kind)],
+) -> Option<Choice> {
+    let mut choice = None;
+    let frame = egui::Frame::new()
+        .fill(theme::PANEL)
+        .stroke(Stroke::new(1.0, theme::LINE_2))
+        .inner_margin(18.0);
+    let resp = egui::Modal::new(egui::Id::new(("confirm", id)))
+        .frame(frame)
+        .backdrop_color(theme::TOPBAR.gamma_multiply(0.72))
+        .show(ctx, |ui| {
+            ui.set_width(440.0_f32.min(ctx.content_rect().width() - 60.0));
+            ui.label(theme::label(code).color(if warning.is_some() {
+                theme::DANGER
+            } else {
+                theme::ACCENT
+            }));
+            ui.add_space(2.0);
+            ui.label(RichText::new(title).font(theme::semibold(17.0)));
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(body).color(theme::TEXT_SOFT)).wrap());
+            if let Some(w) = warning {
+                ui.add_space(6.0);
+                egui::Frame::new()
+                    .fill(theme::DANGER_DIM)
+                    .stroke(Stroke::new(1.0, theme::DANGER.gamma_multiply(0.45)))
+                    .inner_margin(8.0)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("\u{26a0} {w}")).color(theme::DANGER),
+                            )
+                            .wrap(),
+                        );
+                    });
+            }
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                for (i, (label, hover, kind)) in buttons.iter().enumerate() {
+                    let b = match kind {
+                        Kind::Primary => primary_button(label),
+                        Kind::Danger => tone_button(label, Tone::Danger),
+                        Kind::Secondary => {
+                            egui::Button::new(*label).min_size(Vec2::new(80.0, 28.0))
+                        }
+                    };
+                    let r = ui.add(b);
+                    let r = if hover.is_empty() {
+                        r
+                    } else {
+                        r.on_hover_text(*hover)
+                    };
+                    if r.clicked() {
+                        choice = Some(Choice::Button(i));
+                    }
+                }
+                if ui
+                    .add(egui::Button::new("Cancel").min_size(Vec2::new(80.0, 28.0)))
+                    .on_hover_text("Esc")
+                    .clicked()
+                {
+                    choice = Some(Choice::Cancel);
+                }
+            });
+        });
+    // On the modal's own layer, so the brackets sit on top of its frame.
+    let p = egui::Painter::new(
+        ctx.clone(),
+        resp.response.layer_id,
+        resp.response.rect.expand(1.0),
+    );
+    theme::brackets(&p, resp.response.rect, theme::ACCENT);
+    if choice.is_none() && resp.should_close() {
+        choice = Some(Choice::Cancel);
+    }
+    choice
+}
+
 /// Old one-line empty hint, now the shared empty state without actions.
 pub fn empty(ui: &mut egui::Ui, text: &str) {
     empty_state(ui, "STATE/EMPTY", text, "", &[]);
