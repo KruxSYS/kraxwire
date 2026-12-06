@@ -19,9 +19,10 @@ use crate::backend::Backend;
 use crate::notify::{AskStack, ToastQueue};
 use crate::theme;
 use crate::views::alerts::kind_style;
+use crate::views::Tone;
 
-const TOAST: Vec2 = Vec2::new(360.0, 92.0);
-const ASK: Vec2 = Vec2::new(430.0, 232.0);
+const TOAST: Vec2 = Vec2::new(380.0, 108.0);
+const ASK: Vec2 = Vec2::new(440.0, 232.0);
 /// Distance from the screen edges (the taskbar is usually at the bottom).
 const MARGIN_RIGHT: f32 = 16.0;
 const MARGIN_BOTTOM: f32 = 56.0;
@@ -57,26 +58,19 @@ impl Default for Popups {
     }
 }
 
+/// Popup frame in the KruxSYS style: square, darkest surface, a line-2 border and corner
+/// brackets in the popup's tone (cyan for the Ask prompt, the alert kind's colour for toasts).
 fn frame(ui: &mut egui::Ui, accent: Color32, add: impl FnOnce(&mut egui::Ui)) {
     let rect = ui.max_rect();
     ui.painter().rect(
         rect,
-        6,
+        0,
         theme::TOPBAR,
-        Stroke::new(1.0, theme::LINE),
+        Stroke::new(1.0, theme::LINE_2),
         egui::StrokeKind::Inside,
     );
-    ui.painter().rect_filled(
-        egui::Rect::from_min_size(rect.min, Vec2::new(4.0, rect.height())),
-        egui::CornerRadius {
-            nw: 6,
-            sw: 6,
-            ne: 0,
-            se: 0,
-        },
-        accent,
-    );
-    let inner = rect.shrink2(Vec2::new(14.0, 10.0));
+    theme::brackets(ui.painter(), rect, accent);
+    let inner = rect.shrink2(Vec2::new(16.0, 12.0));
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(inner)
@@ -174,12 +168,13 @@ impl Popups {
             ctx.show_viewport_immediate(vp, builder, |ui, class| {
                 let (accent, glyph) = kind_style(alert.kind);
                 let mut body = |ui: &mut egui::Ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    // header: mark, KRAXWIRE · KIND, time, dismiss
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(glyph).size(18.0).color(accent));
+                        theme::logo(ui, 16.0);
+                        ui.label(theme::label("Kraxwire").color(theme::TEXT_DIM));
                         ui.label(
-                            RichText::new(&alert.title)
-                                .font(theme::medium(14.0))
-                                .color(theme::TEXT),
+                            theme::label(format!("\u{00b7} {}", alert.kind.label())).color(accent),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
@@ -191,22 +186,30 @@ impl Popups {
                             }
                             ui.label(
                                 RichText::new(theme::hm(alert.ts))
-                                    .small()
+                                    .font(theme::mono(11.0))
                                     .color(theme::TEXT_DIM),
                             );
                         });
                     });
-                    ui.add(
-                        egui::Label::new(RichText::new(&alert.body).color(theme::TEXT).size(13.0))
-                            .wrap(),
-                    );
-                    if let Some(app) = &alert.app {
-                        ui.label(
-                            RichText::new(theme::app_name(app))
-                                .small()
-                                .color(theme::TEXT_DIM),
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(glyph).size(15.0).color(accent));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&alert.title)
+                                    .font(theme::semibold(14.0))
+                                    .color(theme::TEXT),
+                            )
+                            .truncate(),
                         );
-                    }
+                    });
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&alert.body)
+                                .color(theme::TEXT_SOFT)
+                                .size(13.0),
+                        )
+                        .wrap(),
+                    );
                 };
                 if class == ViewportClass::EmbeddedWindow {
                     body(ui);
@@ -264,14 +267,16 @@ impl Popups {
         let n = pending.len();
         ctx.show_viewport_immediate(ViewportId::from_hash_of("ask-popup"), builder, |ui, class| {
             let mut body = |ui: &mut egui::Ui| {
-                // header: direction + "1 of N" + close
+                ui.spacing_mut().item_spacing.y = 3.0;
+                // header: ASK / direction, "1 of N" with ‹ ›, close
                 ui.horizontal(|ui| {
                     let (arrow, title, c) = match r.direction {
-                        Direction::Out => ("\u{2191}", "Outgoing Connection", theme::OUTGOING),
-                        Direction::In => ("\u{2193}", "Incoming Connection", theme::INCOMING),
+                        Direction::Out => ("\u{2191}", "Outgoing connection", theme::OUTGOING),
+                        Direction::In => ("\u{2193}", "Incoming connection", theme::INCOMING),
                     };
-                    ui.label(RichText::new(arrow).size(16.0).color(c));
-                    ui.label(RichText::new(title).font(theme::heading(16.0)).color(theme::TEXT));
+                    ui.label(theme::label("ASK /").color(theme::ACCENT));
+                    ui.label(RichText::new(arrow).size(14.0).color(c));
+                    ui.label(theme::label(title).color(theme::TEXT));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(egui::Button::new("\u{2715}").frame(false))
@@ -281,72 +286,98 @@ impl Popups {
                             close = true;
                         }
                         if n > 1 {
-                            if ui.small_button("\u{203a}").clicked() {
+                            if ui
+                                .small_button("\u{203a}")
+                                .on_hover_text("Next request")
+                                .clicked()
+                            {
                                 nav = 1;
                             }
                             ui.label(
-                                RichText::new(format!("{} of {n}", idx + 1))
-                                    .small()
+                                RichText::new(format!("{} OF {n}", idx + 1))
+                                    .font(theme::mono(11.0))
                                     .color(theme::TEXT_DIM),
                             );
-                            if ui.small_button("\u{2039}").clicked() {
+                            if ui
+                                .small_button("\u{2039}")
+                                .on_hover_text("Previous request")
+                                .clicked()
+                            {
                                 nav = -1;
                             }
                         }
                     });
                 });
                 ui.add_space(4.0);
-                // app: icon, name, publisher / Unsigned, path
+                // identity: icon, name, publisher or UNSIGNED, version, path
                 ui.horizontal(|ui| {
                     theme::app_chip(ui, &r.app, 40.0);
                     ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(theme::app_name(&r.app))
-                                .font(theme::medium(16.0))
-                                .color(theme::TEXT),
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(theme::app_name(&r.app))
+                                    .font(theme::semibold(16.0))
+                                    .color(theme::TEXT),
+                            )
+                            .truncate(),
                         );
                         ui.horizontal(|ui| {
                             match &info.publisher {
                                 Some(p) => {
-                                    ui.label(RichText::new(p).small().color(theme::TEXT_DIM));
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(p).small().color(theme::TEXT_SOFT),
+                                        )
+                                        .truncate(),
+                                    );
                                 }
                                 None => {
-                                    ui.label(
-                                        RichText::new("Unsigned")
-                                            .small()
-                                            .strong()
-                                            .color(theme::DANGER),
-                                    );
+                                    crate::views::badge(ui, "Unsigned", Tone::Danger)
+                                        .on_hover_text("The executable has no valid signature.");
                                 }
                             }
                             if let Some(v) = &info.version {
                                 ui.label(
-                                    RichText::new(format!("v{v}")).small().color(theme::TEXT_DIM),
+                                    RichText::new(format!("v{v}"))
+                                        .font(theme::mono(11.0))
+                                        .color(theme::TEXT_DIM),
                                 );
                             }
                         });
                     });
                 });
                 ui.add(
-                    egui::Label::new(RichText::new(&r.app).small().color(theme::TEXT_DIM))
-                        .truncate().show_tooltip_when_elided(false),
+                    egui::Label::new(
+                        RichText::new(&r.app)
+                            .font(theme::mono(11.0))
+                            .color(theme::TEXT_DIM),
+                    )
+                    .truncate()
+                    .show_tooltip_when_elided(false),
                 )
                 .on_hover_text(&r.app);
-                ui.add_space(2.0);
-                // remote
+                ui.add_space(4.0);
+                // destination
                 let host = r.host.clone().unwrap_or_else(|| r.remote.clone());
                 let more = if r.more_remotes.is_empty() {
                     String::new()
                 } else {
-                    format!("  +{} more", r.more_remotes.len())
+                    format!(" \u{00b7} +{} more", r.more_remotes.len())
                 };
-                ui.label(
-                    RichText::new(format!(
-                        "{} {host}",
-                        if r.direction == Direction::Out { "To" } else { "From" }
-                    ))
-                    .color(theme::TEXT),
-                );
+                ui.horizontal(|ui| {
+                    ui.label(theme::label(if r.direction == Direction::Out {
+                        "To"
+                    } else {
+                        "From"
+                    }));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&host).font(theme::mono(15.0)).color(theme::TEXT),
+                        )
+                        .truncate(),
+                    );
+                });
                 ui.label(
                     RichText::new(format!(
                         "{}{more} \u{00b7} {} attempt{}",
@@ -354,51 +385,64 @@ impl Popups {
                         r.attempts,
                         if r.attempts == 1 { "" } else { "s" }
                     ))
-                    .small()
+                    .font(theme::mono(11.0))
                     .color(theme::TEXT_DIM),
                 )
                 .on_hover_text(r.more_remotes.join("\n"));
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 if can_change {
+                    // Allow and Block: same size, both outlined, neither is the default.
+                    let w = (ui.available_width() - 8.0) / 2.0;
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         if ui
                             .add(
-                                egui::Button::new(RichText::new("Allow").color(theme::BG))
-                                    .fill(theme::ACCENT)
-                                    .min_size(Vec2::new(86.0, 28.0)),
+                                crate::views::tone_button("Allow", Tone::Ok)
+                                    .min_size(Vec2::new(w, 32.0)),
                             )
+                            .on_hover_text("Let the app connect")
                             .clicked()
                         {
                             decision = Some(AskDecision::Allow);
                         }
                         if ui
                             .add(
-                                egui::Button::new(RichText::new("Block").color(theme::TEXT))
-                                    .fill(theme::DANGER.gamma_multiply(0.7))
-                                    .min_size(Vec2::new(86.0, 28.0)),
+                                crate::views::tone_button("Block", Tone::Danger)
+                                    .min_size(Vec2::new(w, 32.0)),
                             )
+                            .on_hover_text("Keep the app blocked")
                             .clicked()
                         {
                             decision = Some(AskDecision::Block);
                         }
-                        if ui
-                            .add(egui::Button::new("Ask later").min_size(Vec2::new(86.0, 28.0)))
-                            .on_hover_text("Keep it blocked and ask again in 10 minutes")
-                            .clicked()
-                        {
-                            decision = Some(AskDecision::AskLater);
-                        }
                     });
-                    ui.checkbox(remember, "Remember my choice");
+                    ui.horizontal(|ui| {
+                        crate::views::toggle(ui, remember, "Remember my choice")
+                            .on_hover_text(
+                                "Keep the answer as a rule (otherwise it lasts until the app exits)",
+                            );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(egui::Button::new("Ask later").frame(false))
+                                .on_hover_text("Keep it blocked and ask again in 10 minutes")
+                                .clicked()
+                            {
+                                decision = Some(AskDecision::AskLater);
+                            }
+                        });
+                    });
                 } else {
                     ui.label(
                         RichText::new(
-                            "The app stays blocked until you decide. Answering needs administrator rights.",
+                            "\u{26a0} The app stays blocked until you decide. Answering needs administrator rights.",
                         )
                         .small()
                         .color(theme::WARN),
                     );
-                    if ui.button("Restart as administrator").clicked() {
+                    if ui
+                        .add(crate::views::tone_button("Restart as administrator", Tone::Warn))
+                        .clicked()
+                    {
                         elevate = true;
                     }
                 }
