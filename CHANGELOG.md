@@ -2,6 +2,51 @@
 
 All notable changes to Kraxwire. The format follows Keep a Changelog; versions are semantic.
 
+## [1.1.0] - 2026-12-06
+
+One installer exe, one updater exe, and a homepage that holds together at every width.
+
+### Added
+
+- **Single-exe installer** `Kraxwire-<ver>-setup.exe` (NSIS, built on Linux with the pinned
+  `nsis.lock`): double-click, confirm UAC, done. The same exe installs and upgrades in place:
+  it closes the app, stops the service, replaces the files, re-points and starts the service and
+  keeps `%ProgramData%\Kraxwire` (rules, history, settings) and the logon task. Silent with `/S`
+  (exit codes 0/2/3/4; a failed upgrade puts the previous version back), `/D=`, `/SITE=`,
+  `/NOAUTOSTART`, `/NOUPDATETASK`. It registers the Apps & features entry (KruxSYS), the
+  Start-menu shortcut, the "Kraxwire GUI" logon task and the daily "Kraxwire update" task.
+- **Uninstaller** `uninstall.exe` (Apps & features): removes the service, every Kraxwire WFP filter,
+  the sublayer and the provider, both tasks, the shortcut and the files. Data is kept unless you
+  tick "Also delete my Kraxwire data" or pass `/PURGE`.
+- **`kraxwire-update.exe`**, replacing `kraxwire-update.ps1`: the daily SYSTEM task (or a manual
+  run) asks `/api/v1/version?arch=x64-setup` for a newer setup, downloads it into
+  `%ProgramData%\Kraxwire\updates`, checks its size and SHA-256, runs it with `/S` and checks that
+  the service reports the new version. Any failure leaves the installed version untouched and exits
+  non-zero (documented codes; `--check` exits 10 when an update is available). Log:
+  `%ProgramData%\Kraxwire\logs\update.log`.
+
+### Changed
+
+- **Homepage layout**: the Firewall, Alerts and Graph mocks are HTML grids now (no overlapping
+  columns, the status dot beside its label, text never below 11 px); the phone header shows every
+  link in a 3×2 grid instead of a hidden sideways strip; the hero readouts are 2×2 on phones and
+  the meta line no longer orphans a word; the ninth feature card spans the two-column layout.
+  `scripts/site-layout-check.mjs` checks all of it at 1920/1440/1024/768/390 px.
+- Download, docs and privacy pages describe the setup.exe, the updater and its single request.
+- The release server's `x64-setup` package is the setup.exe; `x64` stays the portable zip.
+
+### Removed
+
+- `Kraxwire-<ver>-setup.zip` and its scripts (`install.cmd`, `install.ps1`, `uninstall.*`) and
+  `kraxwire-update.ps1`; kept under `scripts/legacy/` for reference, not shipped.
+
+### Upgrading from 1.0.x
+
+Run the 1.1.0 `setup.exe` once by hand. It finds the 1.0.x installation (made by `install.cmd`),
+upgrades it in place with your data and logon task, and adds the Apps & features entry and the
+automatic updater. The 1.0.x `kraxwire-update.ps1` cannot install an exe: pointed at a 1.1.0
+server it stops with an error and changes nothing.
+
 ## [1.0.1] - 2026-12-06
 
 The first release through the website's release server: the upgrade path v1.0.0 → v1.0.1 with the

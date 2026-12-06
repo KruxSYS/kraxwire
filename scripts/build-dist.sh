@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the Windows release (MinGW cross-compile, static CRT) and fill dist/:
-#   kraxwire.exe, kraxwire-service.exe, kraxctl.exe, install/uninstall scripts, README.md,
-#   TESTING.md and SHA256SUMS.txt.
+#   kraxwire.exe, kraxwire-service.exe, kraxctl.exe, kraxwire-update.exe, README.md, TESTING.md
+#   and SHA256SUMS. scripts/release.sh then adds Kraxwire-<ver>-setup.exe and -portable.zip.
 # Every exe is checked to import only Windows system DLLs (no MinGW runtime DLLs).
 #
 #   scripts/build-dist.sh           incremental release build
@@ -10,7 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 TARGET=x86_64-pc-windows-gnu
-BINS=(kraxwire kraxwire-service kraxctl)
+BINS=(kraxwire kraxwire-service kraxctl kraxwire-update)
 
 if [ "${1:-}" = "--clean" ]; then
     cargo clean --release --target "$TARGET"
@@ -26,7 +26,7 @@ find dist -mindepth 1 -delete
 for b in "${BINS[@]}"; do
     cp "$OUT/$b.exe" dist/
 done
-cp scripts/dist/* dist/
+cp scripts/dist/README.md scripts/dist/TESTING.md dist/
 
 # Allowed imports: Windows system DLLs and API sets.
 ALLOWED='^(kernel32|user32|gdi32|advapi32|shell32|ole32|oleaut32|ws2_32|bcrypt|bcryptprimitives|ntdll|userenv|secur32|crypt32|wintrust|iphlpapi|fwpuclnt|tdh|setupapi|comctl32|comdlg32|dwmapi|imm32|uxtheme|opengl32|d3d12|dxgi|d3dcompiler_47|dcomp|propsys|shlwapi|version|winmm|hid|cfgmgr32|powrprof|api-ms-win-.*|ext-ms-win-.*|msvcrt|ucrtbase|windows\.networking.*|combase|runtimeobject|wevtapi|netapi32|rpcrt4|synchronization|dbghelp|msimg32|usp10|uiautomationcore|winhttp|wtsapi32)\.dll$'
@@ -42,7 +42,7 @@ for b in "${BINS[@]}"; do
     done
 done
 
-(cd dist && sha256sum -- * | grep -v ' SHA256SUMS.txt$' > SHA256SUMS.txt)
+(cd dist && sha256sum -- *.exe README.md TESTING.md > SHA256SUMS)
 ls -la dist/
-cat dist/SHA256SUMS.txt
+cat dist/SHA256SUMS
 exit $status
