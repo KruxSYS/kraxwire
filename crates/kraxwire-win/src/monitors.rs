@@ -329,13 +329,7 @@ pub fn adapters() -> Option<BTreeMap<String, String>> {
             return None;
         }
         let rows = std::slice::from_raw_parts((*t).Table.as_ptr(), (*t).NumEntries as usize);
-        for r in rows {
-            let bits = r.InterfaceAndOperStatusFlags._bitfield;
-            let hardware = bits & 0x01 != 0;
-            let filter = bits & 0x02 != 0;
-            if !hardware || filter {
-                continue;
-            }
+        for r in rows.iter().filter(|r| crate::netinfo::is_physical(r)) {
             let alias = String::from_utf16_lossy(
                 &r.Alias[..r.Alias.iter().position(|c| *c == 0).unwrap_or(0)],
             );

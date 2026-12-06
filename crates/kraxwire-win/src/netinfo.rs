@@ -216,7 +216,19 @@ pub fn connections() -> Vec<Connection> {
     c
 }
 
-/// Total bytes in/out across non-loopback adapters (GlassWire's ±10 % reference).
+/// A physical network interface: hardware, and not one of the filter interfaces (WFP MAC-layer
+/// LWF, QoS packet scheduler, 802.3 LWF…) that Windows stacks on each NIC. Those repeat the
+/// NIC's own counters, so summing every row counted the traffic up to four times (seen on the
+/// Windows 11 VM: 402 MB for a 100 MB download). Tunnels and virtual adapters are skipped too:
+/// their traffic also crosses a physical NIC.
+pub fn is_physical(r: &windows::Win32::NetworkManagement::IpHelper::MIB_IF_ROW2) -> bool {
+    let bits = r.InterfaceAndOperStatusFlags._bitfield;
+    let hardware = bits & 0x01 != 0;
+    let filter = bits & 0x02 != 0;
+    hardware && !filter && r.Type != IF_TYPE_LOOPBACK
+}
+
+/// Total bytes in/out across physical adapters (GlassWire's ±10 % reference).
 pub fn adapter_totals() -> (u64, u64) {
     unsafe {
         let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
@@ -226,10 +238,7 @@ pub fn adapter_totals() -> (u64, u64) {
         let n = (*table).NumEntries as usize;
         let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), n);
         let (mut bin, mut bout) = (0u64, 0u64);
-        for r in rows {
-            if r.Type == IF_TYPE_LOOPBACK {
-                continue;
-            }
+        for r in rows.iter().filter(|r| is_physical(r)) {
             bin += r.InOctets;
             bout += r.OutOctets;
         }
