@@ -1,6 +1,6 @@
 // Download page: the latest release from the update manifests (/api/v1/version, the same answer the
 // updater script gets), all releases from /api/v1/releases. Shows a clear empty state while nothing is
-// published. One card per package: the setup package (whole release folder) and the portable zip.
+// published. One card per package: the installer (one setup.exe) and the portable zip.
 "use strict";
 
 (() => {
@@ -9,17 +9,17 @@
   const ARCHES = ["x64-setup", "x64"];
   const PACKAGES = {
     "x64-setup": {
-      title: "Setup package",
+      title: "Installer",
       short: "Setup",
       target: "Windows 10/11 x64",
       points: [
-        "Whole release folder: exes, install and uninstall scripts, README",
-        "Unzip and run install.cmd: service, logon task, Start menu",
-        "Runs again to upgrade in place; data, rules and settings are kept",
+        "One file: double-click, confirm UAC, done",
+        "Service, app, Start menu, Apps & features, logon task, daily updater",
+        "A newer setup upgrades in place; rules, history and settings are kept",
       ],
       shell: "PowerShell",
       verify: (name, sha) => `(Get-FileHash .\\${name} -Algorithm SHA256).Hash.ToLower() -eq "${sha}"`,
-      ok: "Prints True when the file matches. kraxwire-update.ps1 checks the same hash before installing.",
+      ok: "Prints True when the file matches. kraxwire-update.exe checks the same size and hash before it runs a new setup.",
     },
     "x64": {
       title: "Portable zip",
@@ -28,7 +28,7 @@
       points: [
         "The three binaries and the README, nothing else",
         "Run kraxwire.exe for the GUI; kraxwire-service install for the service",
-        "No install scripts, no Start menu, no logon task",
+        "No installer: no Start menu, no logon task, no automatic updates",
       ],
       shell: "PowerShell",
       verify: (name, sha) => `(Get-FileHash .\\${name} -Algorithm SHA256).Hash.ToLower() -eq "${sha}"`,

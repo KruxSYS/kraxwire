@@ -23,19 +23,29 @@
         </nav>
         <div class="prose">
           <h2 id="install">Install</h2>
-          <p>Download the setup package from the <a href="/download">download page</a> (the file is named
-            <code>Kraxwire-&lt;version&gt;-setup.zip</code>), unzip it anywhere and run <code>install.cmd</code> — or
-            <code>powershell -ExecutionPolicy Bypass -File install.ps1</code>. It asks for administrator rights.</p>
-          <p>The installer:</p>
+          <p>Download <code>Kraxwire-&lt;version&gt;-setup.exe</code> from the <a href="/download">download page</a>,
+            double-click it and confirm the UAC prompt. The wizard asks for the folder (on a first install) and two
+            options, then:</p>
           <ol>
-            <li>copies the binaries to <code>C:\Program Files\Kraxwire</code> (<code>-InstallDir</code> to change);</li>
+            <li>copies the binaries to <code>C:\Program Files\Kraxwire</code>;</li>
             <li>installs and starts the service <code>KraxwireSvc</code> (LocalSystem, automatic start, restarts on failure);</li>
             <li>registers the logon task <strong>Kraxwire GUI</strong>, which starts the app elevated and minimised to
-              the tray at logon (<code>-NoAutostart</code> to skip; the Settings page can switch it later);</li>
-            <li>creates a Start-menu shortcut (<code>-NoStartMenu</code> to skip) and starts the app (<code>-NoLaunch</code> to skip).</li>
+              the tray at logon (option “Start Kraxwire at logon”; the Settings page can switch it later);</li>
+            <li>registers the daily task <strong>Kraxwire update</strong> (option “Check for updates daily”, see
+              <a href="#updates">Updates</a>);</li>
+            <li>adds a Start-menu shortcut and an Apps &amp; features entry (publisher KruxSYS), and starts the app.</li>
           </ol>
-          <p>Running it again upgrades in place: it stops the service, copies the new files and starts it again. Rules,
-            history and settings are kept. The portable zip holds only the three binaries
+          <p>Silent install for scripts and deployment tools:</p>
+          <pre><code>Kraxwire-1.1.0-setup.exe /S                      # default folder, both options on
+Kraxwire-1.1.0-setup.exe /S /D=D:\Tools\Kraxwire   # another folder (/D= must come last)
+Kraxwire-1.1.0-setup.exe /S /NOAUTOSTART /NOUPDATETASK
+Kraxwire-1.1.0-setup.exe /S /SITE=https://mirror.example   # the updater's release server</code></pre>
+          <p>The exit code is 0 on success, 2 when a precondition fails (not an administrator, not 64-bit Windows,
+            another setup running), 3 when a file is in use and nothing was changed, and 4 when the new service did not
+            start and the previous version was put back.</p>
+          <p>Running a newer setup upgrades in place: it closes the app, stops the service, replaces the files, starts
+            the service again and keeps your rules, history, settings and tasks. It also takes over a Kraxwire 1.0.x
+            installation made with <code>install.cmd</code>. The portable zip holds only the three binaries
             (<code>kraxwire.exe</code>, <code>kraxwire-service.exe</code>, <code>kraxctl.exe</code>); run
             <code>kraxwire-service install</code> from an elevated prompt if you want the service from there.</p>
           <p>The GUI can run un-elevated: it then talks to the service through the read-only View pipe and shows
@@ -92,19 +102,31 @@ kraxctl recording pause      # pause recording (GlassWire's Incognito)</code></p
             stopped (or with <code>sqlite3 kraxwire.db ".backup"</code>).</p>
 
           <h2 id="updates">Updates</h2>
-          <p>The website is the release server. The updater script checks the manifest, downloads the newest stable
-            package, verifies its SHA-256 and re-runs the installer:</p>
-          <pre><code>powershell -ExecutionPolicy Bypass -File scripts\win\kraxwire-update.ps1
-powershell -ExecutionPolicy Bypass -File kraxwire-update.ps1 -Schedule   # weekly task</code></pre>
-          <p>Or do it by hand: download the new setup package, unzip, run <code>install.cmd</code> — it upgrades in
-            place. The in-app self-updater (<code>kraxwire-service update</code>) is the declared follow-up.</p>
+          <p>The website is the release server. <code>kraxwire-update.exe</code>, in the install folder, runs once a day
+            as the scheduled task <strong>Kraxwire update</strong> (SYSTEM). It asks
+            <code>/api/v1/version</code> for the newest stable setup, and when that is newer than the installed version it
+            downloads the setup into <code>%ProgramData%\Kraxwire\updates</code>, checks its size and SHA-256 against
+            the manifest, runs it silently and checks that the service is running the new version. Any failure leaves the
+            installed version as it was. The log is <code>%ProgramData%\Kraxwire\logs\update.log</code>.</p>
+          <pre><code>kraxwire-update.exe --check          # installed and available version; exit 10 = update available
+kraxwire-update.exe                  # update when a newer version is published (elevated prompt)
+kraxwire-update.exe --channel beta   # include beta releases
+schtasks /Run /TN "Kraxwire update"  # what the daily task does</code></pre>
+          <p>Exit codes: 0 up to date or updated, 10 update available (<code>--check</code>), 11 nothing published,
+            1 usage or configuration error, 2 network or manifest error, 3 the download failed its size or SHA-256 check,
+            4 the setup failed (installed version unchanged), 5 the service did not come back at the new version,
+            6 another update is running, 7 the setup was still running after 10 minutes (left to finish).</p>
+          <p>Or update by hand: download the new <code>setup.exe</code> and run it. <strong>From 1.0.x:</strong> run
+            the 1.1.0 setup once by hand — the 1.0.x script updater cannot install an exe (it stops without changing
+            anything).</p>
 
           <h2 id="uninstall">Uninstall</h2>
-          <p>Run <code>uninstall.cmd</code> (or <code>uninstall.ps1</code>): it stops the service, removes its WFP
-            filters, deletes the service, the logon task, the Start-menu shortcut and the program files.
-            <code>-Purge</code> also deletes <code>%ProgramData%\Kraxwire</code>. From a command line,
-            <code>kraxwire-service uninstall</code> does the service part; the WFP state returns to the baseline
-            (verified with <code>netsh wfp show filters</code>).</p>
+          <p>Remove Kraxwire from Settings → Apps → Installed apps (Apps &amp; features), or run
+            <code>uninstall.exe</code> in the install folder. It closes the app, stops and deletes the service, removes
+            every Kraxwire WFP filter, the sublayer and the provider, and deletes the two tasks, the shortcut and the
+            program files. Your data in <code>%ProgramData%\Kraxwire</code> stays unless you tick “Also delete my
+            Kraxwire data”. Silently: <code>uninstall.exe /S</code> keeps the data, <code>uninstall.exe /S /PURGE</code>
+            deletes it. The WFP state returns to the baseline (check with <code>netsh wfp show filters</code>).</p>
 
           <h2 id="troubleshooting">Troubleshooting</h2>
           <ul class="caveats">
@@ -116,8 +138,9 @@ powershell -ExecutionPolicy Bypass -File kraxwire-update.ps1 -Schedule   # weekl
               <code>%ProgramData%\Kraxwire</code>; the service must be running (ETW needs it).</li>
             <li><strong>SmartScreen warns:</strong> the files are unsigned; check the SHA-256 on the download page and
               choose More info → Run anyway.</li>
-            <li><strong>Rollback:</strong> install the previous version's setup package — the data and rules survive
-              the upgrade, so a reinstall of the older build restores the old behaviour.</li>
+            <li><strong>Rollback:</strong> run the previous version's <code>setup.exe</code> (all versions are on the
+              download page). It installs over the newer one and keeps the data and rules. Turn off the daily task first
+              (<code>schtasks /Change /TN "Kraxwire update" /DISABLE</code>) or it updates again the next day.</li>
           </ul>
         </div>
       </div>

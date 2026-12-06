@@ -169,7 +169,16 @@ kbd {
 .hero h1 { font-size: clamp(2.2rem, 4.6vw, 3.6rem); line-height: 1.04; margin: 1.1rem 0 0; letter-spacing: -.035em; text-wrap: balance; }
 .hero p.lead { font-size: clamp(1.05rem, 1.5vw, 1.2rem); color: var(--muted); margin: 1.2rem 0 1.8rem; max-width: 38rem; line-height: 1.55; }
 .hero .actions { display: flex; gap: .75rem; flex-wrap: wrap; }
-.hero .meta { color: var(--muted); font: .78rem/1.6 var(--mono); letter-spacing: .06em; margin-top: 1.2rem; }
+/* Meta line: items never break inside; a wrap moves a whole item (no orphaned word). */
+.hero .meta {
+  display: flex; flex-wrap: wrap; gap: .15rem 0; margin: 1.2rem 0 0; padding: 0; list-style: none;
+  color: var(--muted); font: .78rem/1.6 var(--mono); letter-spacing: .06em;
+}
+.hero .meta li { white-space: nowrap; }
+.hero .meta li + li::before { content: "·"; margin: 0 .6rem; color: var(--line-2); }
+/* The version line on its own row; the packages and the Privacy link share the second. */
+.hero .meta li:first-child { flex-basis: 100%; }
+.hero .meta li:nth-child(2)::before { content: none; }
 .mockup { position: relative; border: 1px solid var(--line); background: var(--panel); }
 .mockup img { display: block; width: 100%; }
 figure.mockup { margin: 0; }
@@ -349,6 +358,81 @@ details[open] summary { margin-bottom: .5rem; }
 .sx-pin { fill: var(--line-2); }
 .sx-port { stroke: var(--line-2); }
 
+/* "A closer look" mocks: HTML, so the text keeps its size at every width (an SVG's text scales
+   with its viewBox). Each mock adapts to its own width (container queries), not the viewport's. */
+.mock { container-type: inline-size; }
+.mock-panel { display: grid; gap: .9rem; padding: clamp(.9rem, 3cqi, 1.4rem); min-width: 0; }
+.mock-text, .mock-label, .mock [data-cell] { font-family: var(--mono); font-size: .78rem; line-height: 1.45; font-variant-numeric: tabular-nums; }
+.mock-label { color: var(--muted); font-size: .72rem; letter-spacing: .14em; text-transform: uppercase; }
+.mock-bar { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem 1rem; flex-wrap: wrap; }
+.mock-rates { display: flex; gap: .4rem 1.1rem; flex-wrap: wrap; }
+.mock-text.in { color: var(--amber); }
+.mock-text.out { color: var(--violet); }
+
+/* Graph */
+.gr-plot { display: block; width: 100%; height: clamp(120px, 34cqi, 210px); background: var(--bg); border: 1px solid var(--line); }
+.gr-grid { stroke: var(--line); fill: none; vector-effect: non-scaling-stroke; }
+.gr-in { fill: rgba(255, 181, 71, .25); stroke: var(--amber); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.gr-out { fill: rgba(167, 139, 250, .25); stroke: var(--violet); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.mock-legend { display: flex; flex-wrap: wrap; gap: .35rem 1.2rem; align-items: center; }
+.mock-legend .mock-text { display: inline-flex; align-items: center; gap: .45rem; white-space: nowrap; color: var(--text); }
+.mock-legend .mock-text.muted { color: var(--muted); }
+.sw { display: inline-block; width: 12px; height: 12px; }
+.sw-in { background: var(--amber); }
+.sw-out { background: var(--violet); }
+
+/* Firewall: fixed column tracks; every cell truncates with an ellipsis instead of running into the next. */
+.fw-row {
+  display: grid; align-items: center; gap: .75rem;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1.15fr) 4.6rem 4.6rem 6.4rem;
+  padding: .45rem .1rem; border-bottom: 1px solid var(--line); color: var(--text);
+}
+.fw-head { padding-top: 0; }
+.fw-head [data-cell] { color: var(--muted); font-size: .72rem; letter-spacing: .12em; text-transform: uppercase; }
+.mock-fw [data-cell] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mock-fw .num { text-align: right; }
+.fw-app { font-weight: 600; }
+.fw-status { display: inline-flex; align-items: center; gap: .5rem; min-width: 0; }
+.fw-status [data-dot] { flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.fw-status [data-cell] { text-transform: uppercase; letter-spacing: .06em; font-size: .72rem; }
+.st-ok { color: var(--ok); }
+.st-block { color: var(--danger); }
+.st-sys { color: var(--muted); }
+.fw-modes { display: grid; gap: .5rem; padding-top: .2rem; }
+.fw-seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--line-2); }
+.mock-fw .fw-seg [data-cell] {
+  padding: .45rem .5rem; text-align: center; white-space: normal; overflow-wrap: anywhere;
+  border-right: 1px solid var(--line-2); color: var(--muted); font-size: .72rem; letter-spacing: .08em; text-transform: uppercase;
+}
+.mock-fw .fw-seg [data-cell]:last-child { border-right: 0; }
+.mock-fw .fw-seg .on { color: var(--signal); background: var(--signal-dim); box-shadow: inset 0 -2px 0 var(--signal); }
+.fw-note { margin: 0; }
+@container (max-width: 470px) {
+  .fw-row { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) 3.5rem 5.2rem; gap: .45rem; }
+  .mock-fw .fw-row [data-cell] { font-size: .74rem; }
+  .mock-fw .fw-head [data-cell], .fw-status [data-cell] { font-size: .7rem; letter-spacing: .04em; }
+  .mock-fw .col-in { display: none; }
+}
+
+/* Alerts */
+.al-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .1rem; }
+.al-list li { display: grid; grid-template-columns: 8px minmax(0, 1fr); gap: .75rem; padding: .55rem 0; border-bottom: 1px solid var(--line); }
+.al-list li > span, .mock-toast { display: grid; gap: .1rem; min-width: 0; }
+.al-mark { width: 8px; height: 8px; margin-top: .45em; background: var(--signal); }
+.al-mark.al-plan { background: var(--amber); }
+.al-title { color: var(--text); overflow-wrap: anywhere; }
+.al-meta { color: var(--muted); }
+.al-foot { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 17rem); gap: 1rem; align-items: end; }
+.al-tray { align-self: center; }
+.mock-toast { position: relative; padding: .7rem .85rem; border: 1px solid var(--signal); background: var(--bg); }
+.mock-toast::before, .mock-toast::after { content: ""; position: absolute; width: 10px; height: 10px; border: 0 solid var(--signal); }
+.mock-toast::before { top: 3px; left: 3px; border-top-width: 2px; border-left-width: 2px; }
+.mock-toast::after { right: 3px; bottom: 3px; border-right-width: 2px; border-bottom-width: 2px; }
+@container (max-width: 470px) {
+  .al-foot { grid-template-columns: minmax(0, 1fr); }
+  .al-tray { order: 2; }
+}
+
 .muted { color: var(--muted); }
 .small { font-size: .875rem; }
 .narrow { max-width: 820px; }
@@ -370,15 +454,20 @@ main:has(> section.alt:last-child) > section.alt:last-child { border-bottom: 0; 
   .toc a { border: 1px solid var(--line-2); margin: 0; }
   .site-footer .container { grid-template-columns: 1fr 1fr; }
   .foot-brand { grid-column: 1 / -1; }
+  .grid-3 > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 
 @media (max-width: 600px) {
-  .site-header .container { padding-top: .5rem; padding-bottom: .5rem; }
-  .nav { order: 3; width: 100%; margin-left: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  .nav::-webkit-scrollbar { display: none; }
-  .nav a { white-space: nowrap; padding: 0 .6rem; }
+  .site-header { position: static; }
+  .site-header .container { padding-top: .5rem; padding-bottom: .6rem; }
+  .nav { order: 3; width: 100%; margin-left: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .3rem; }
+  .nav a { justify-content: center; min-height: 38px; padding: 0 .3rem; white-space: nowrap; border-color: var(--line); }
   .by-krux { margin-left: auto; }
   .grid-3, .grid-2 { grid-template-columns: 1fr; }
+  .grid-3 > :last-child:nth-child(odd) { grid-column: auto; }
+  .readouts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .readouts li:nth-child(2n) { border-right: 0; }
+  .readouts li:nth-child(-n + 2) { border-bottom: 1px solid var(--line); }
   .release-card { grid-template-columns: 1fr; }
   .facts { grid-template-columns: 1fr; gap: .1rem; }
   .facts dd { margin-bottom: .5rem; }

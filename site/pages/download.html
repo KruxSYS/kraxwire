@@ -1,14 +1,14 @@
 <!-- title: Download Kraxwire for Windows -->
-<!-- description: Download Kraxwire for Windows 10 and 11 x64: the installer (service + GUI, upgrades in place) or the portable zip, with SHA-256 checksums. -->
+<!-- description: Download Kraxwire for Windows 10 and 11 x64: one setup.exe (service + GUI, upgrades in place, automatic updates) or the portable zip, with SHA-256 checksums. -->
 <!-- scripts: download.js -->
     <section class="page-head">
       <div class="container">
         <h1>Download Kraxwire</h1>
-        <p>For Windows 10 and 11 (x64). The setup package is the whole release folder: unzip it and run
-          <code>install.cmd</code> — it copies the binaries to Program Files, installs and starts the service, registers
-          the logon task and a Start-menu shortcut, and upgrades in place when you run it again (rules, history and
-          settings are kept). The portable zip holds the three binaries for running without the install scripts.
-          Every file is listed with its SHA-256 checksum.</p>
+        <p>For Windows 10 and 11 (x64). The installer is one file, <code>Kraxwire-&lt;version&gt;-setup.exe</code>:
+          double-click it, confirm the UAC prompt, done. It installs the service and the app in Program Files, adds the
+          Start-menu entry, the Apps &amp; features entry, the logon task and the daily updater, and upgrades in place when
+          you run a newer one (rules, history and settings are kept). The portable zip holds the three binaries for
+          running without installing. Every file is listed with its SHA-256 checksum.</p>
       </div>
     </section>
     <section>
@@ -25,24 +25,33 @@
       </div>
     </section>
     <section class="block alt">
-      <div class="container grid grid-2">
+      <div class="container">
+        <p class="notice"><strong>Upgrading from 1.0.x?</strong> Kraxwire 1.0.x was installed by unzipping a package and
+          running <code>install.cmd</code>. Run the new <code>setup.exe</code> once by hand: it takes over that
+          installation (same folder, service, logon task, rules and history) and adds the Apps &amp; features entry and
+          the automatic updater. The old <code>kraxwire-update.ps1</code> cannot install an exe; it stops with an error
+          and changes nothing.</p>
+      </div>
+      <div class="container grid grid-2 actions-row">
         <article class="card">
           <h3>Windows SmartScreen</h3>
           <p>Kraxwire's files are not code-signed, so Windows may show “Windows protected your PC” the first time you run
-            <code>install.cmd</code> or <code>kraxwire.exe</code>. Check the SHA-256 above, then choose <em>More info →
-            Run anyway</em>. The updater script verifies the download's hash before running the installer.</p>
+            <code>Kraxwire-&lt;version&gt;-setup.exe</code>. Check the SHA-256 above, then choose <em>More info → Run
+            anyway</em>. The updater checks each new setup's size and SHA-256 against this site before running it.</p>
         </article>
         <article class="card">
           <h3>Automatic updates</h3>
-          <p>The site is the release server: <code>kraxwire-update.ps1</code> asks <code>/api/v1/version</code> for the
-            newest stable package, downloads it, verifies the SHA-256 and re-runs the installer — or schedule it as a
-            task with <code>-Schedule</code>. The in-app self-updater is the declared follow-up.</p>
+          <p>The installer registers <code>kraxwire-update.exe</code> as a daily task. It asks
+            <code>/api/v1/version</code> for the newest stable setup, downloads it, verifies the size and SHA-256, runs it
+            silently and checks that the service is back at the new version — or does nothing when you are up to date.
+            Run <code>kraxwire-update.exe --check</code> to see what it would do.</p>
         </article>
         <article class="card">
-          <h3>Installing</h3>
-          <p>Unzip the setup package and run <code>install.cmd</code> (or <code>install.ps1</code>); it asks for
-            administrator rights. <code>uninstall.ps1</code> removes the service, tasks and files; <code>-Purge</code>
-            also deletes the data. See the <a href="/docs">docs</a> for everything the installer does.</p>
+          <h3>Installing and removing</h3>
+          <p>Silent install: <code>Kraxwire-&lt;version&gt;-setup.exe /S</code> (<code>/D=&lt;folder&gt;</code> for
+            another folder). Remove it from Apps &amp; features, or run <code>uninstall.exe /S</code> in the install folder;
+            your data stays unless you tick “Also delete my Kraxwire data” or pass <code>/PURGE</code>. See the
+            <a href="/docs">docs</a> for everything the installer does.</p>
         </article>
         <article class="card">
           <h3>Requirements</h3>

@@ -14,14 +14,22 @@
           <p>Kraxwire measures traffic on your machine and enforces its own firewall. It stores everything in one
             SQLite database in <code>%ProgramData%\Kraxwire</code>: traffic samples and their rollups, usage history,
             the firewall rule set, alerts, the data-plan setting and the app list. The service writes a log beside it.</p>
-          <p><strong>It talks to no external service.</strong> No account, no cloud, no telemetry, no crash reporting,
-            no update check of its own. Traffic is measured with ETW and the IP Helper API (both local kernel
+          <p><strong>It talks to no external service except this site, for updates.</strong> No account, no cloud,
+            no telemetry, no crash reporting. Traffic is measured with ETW and the IP Helper API (both local kernel
             interfaces); connections are listed from the local TCP/UDP tables; blocking uses WFP user-mode filters.
             Host names in the usage and alert views come from the machine's own DNS answers — Kraxwire never resolves
             anything itself.</p>
           <p>Network access the app needs is exactly what the firewall reports: the service's own capture and filter
             updates go over the loopback and the WFP/IP Helper interfaces, and nothing leaves the machine on Kraxwire's
             behalf. The graph can show your own traffic, of course — that is the point.</p>
+          <h2 id="updates">Updates</h2>
+          <p>The installer registers a daily task that runs <code>kraxwire-update.exe</code>. It sends one plain request
+            to this site, <code>GET /api/v1/version?channel=stable&amp;arch=x64-setup</code>, with the user agent
+            <code>kraxwire-update/&lt;version&gt;</code> and nothing else: no identifier, no cookie, no usage data. Only when
+            a newer version is published does it download that version's <code>setup.exe</code> from
+            <code>/downloads/</code>. The site's web server keeps its usual access log (IP address, time, URL). Turn the
+            check off by unticking “Check for updates daily” in the installer, or with
+            <code>schtasks /Delete /TN "Kraxwire update" /F</code>.</p>
           <h2 id="pause">Pause recording</h2>
           <p>GlassWire's Incognito, renamed. While recording is paused the graph stays live but nothing is written to
             the database: no history, no usage, no alerts about new apps. Switch it from the tray menu or
@@ -30,9 +38,10 @@
           <p>This site is static: nginx serving pages, the release files and the update manifests from a volume. It has
             no database, no sessions, no cookies and no analytics, no third-party CDNs or fonts (the fonts are bundled,
             OFL). The download page fetches <code>/api/v1/version</code> and <code>/api/v1/releases</code> from the
-            same origin to show the latest release — the same endpoints the updater script uses.</p>
+            same origin to show the latest release — the same endpoints <code>kraxwire-update.exe</code> uses.</p>
           <h2 id="delete">Delete everything</h2>
-          <p>Uninstall with <code>uninstall.ps1 -Purge</code>, or delete <code>%ProgramData%\Kraxwire</code> by hand
+          <p>Uninstall from Apps &amp; features and tick “Also delete my Kraxwire data” (or run
+            <code>uninstall.exe /S /PURGE</code> in the install folder), or delete <code>%ProgramData%\Kraxwire</code> by hand
             while the service is stopped. That removes the database, the logs and the rules; the WFP filters go with
             the uninstall.</p>
         </div>

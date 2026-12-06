@@ -20,7 +20,7 @@
             <li><span>DRIVER</span><b>None</b></li>
             <li><span>TELEMETRY</span><b>None</b></li>
           </ul>
-          <p class="meta"><span id="latest-version">Windows 10/11, x64</span> · Installer and portable zip · <a href="/privacy">Privacy</a></p>
+          <ul class="meta" role="list"><li id="latest-version">Windows 10/11 x64</li><li>One setup.exe or a portable zip</li><li><a href="/privacy">Privacy</a></li></ul>
         </div>
         <figure class="mockup schematic" aria-hidden="true">
           <figcaption class="schematic-label"><span>FIG.01</span><span>SYSTEM MAP</span><span class="schematic-meta">N=07</span></figcaption>
@@ -135,24 +135,16 @@
       <div class="container">
         <p class="kicker"><span>02</span>A closer look</p>
         <div class="showcase">
-          <figure class="mockup">
-            <svg viewBox="0 0 640 360" role="img" aria-label="Kraxwire graph: amber incoming and violet outgoing areas over a dark grid, with an app list below">
-              <rect width="640" height="360" fill="#0c1016"/>
-              <g stroke="#1a212c">
-                <path d="M40 60h560M40 110h560M40 160h560M40 210h560M40 260h560"/>
-              </g>
-              <path d="M40 260 C120 240 160 180 220 190 S340 120 420 150 S560 90 600 110 L600 260 Z" fill="rgba(255,181,71,.25)" stroke="#ffb547" stroke-width="2"/>
-              <path d="M40 260 C140 250 200 220 260 235 S380 190 440 215 S560 170 600 185 L600 260 Z" fill="rgba(167,139,250,.25)" stroke="#a78bfa" stroke-width="2"/>
-              <g font-family="Cascadia Mono, monospace" font-size="11" fill="#8e9bb0">
-                <text x="44" y="52">MB/s</text><text x="44" y="282">0</text>
-                <text x="460" y="52">IN 1.2 MB/s</text><text x="460" y="282">OUT 340 KB/s</text>
-              </g>
-              <g font-family="Cascadia Mono, monospace" font-size="12">
-                <rect x="40" y="292" width="14" height="14" fill="#ffb547"/><text x="60" y="303" fill="#e8ecf2">Incoming</text>
-                <rect x="140" y="292" width="14" height="14" fill="#a78bfa"/><text x="160" y="303" fill="#e8ecf2">Outgoing</text>
-                <text x="280" y="303" fill="#8e9bb0">24 Hours · All apps · Auto-Scale</text>
-              </g>
-            </svg>
+          <figure class="mockup mock mock-graph" role="img" aria-label="Kraxwire graph: amber incoming and violet outgoing areas over a dark grid, with the scale and filters below">
+            <div class="mock-panel">
+              <div class="mock-bar"><span class="mock-label">MB/s</span><span class="mock-rates"><span class="mock-text in">IN 1.2 MB/s</span><span class="mock-text out">OUT 340 KB/s</span></span></div>
+              <svg class="gr-plot" viewBox="0 0 560 200" preserveAspectRatio="none" focusable="false" aria-hidden="true">
+                <path class="gr-grid" d="M0 40H560M0 80H560M0 120H560M0 160H560"/>
+                <path class="gr-in" d="M0 200 C80 180 120 120 180 130 S300 60 380 90 S520 30 560 50 L560 200 Z"/>
+                <path class="gr-out" d="M0 200 C100 190 160 160 220 175 S340 130 400 155 S520 110 560 125 L560 200 Z"/>
+              </svg>
+              <div class="mock-legend"><span class="mock-text"><i class="sw sw-in"></i>Incoming</span><span class="mock-text"><i class="sw sw-out"></i>Outgoing</span><span class="mock-text muted">24 Hours · All apps · Auto-Scale</span></div>
+            </div>
           </figure>
           <div>
             <h3>Graph</h3>
@@ -162,35 +154,18 @@
           </div>
         </div>
         <div class="showcase reverse">
-          <figure class="mockup">
-            <svg viewBox="0 0 640 360" role="img" aria-label="Kraxwire firewall: app list with a block switch, firewall mode menu with three modes">
-              <rect width="640" height="360" fill="#0c1016"/>
-              <rect x="40" y="40" width="560" height="280" fill="#111620" stroke="#1a212c"/>
-              <g font-family="Cascadia Mono, monospace" font-size="12" fill="#8e9bb0">
-                <text x="56" y="64">ACTIVE</text><text x="130" y="64">PUBLISHER</text><text x="330" y="64">IN</text><text x="420" y="64">OUT</text><text x="520" y="64">STATUS</text>
-              </g>
-              <path d="M40 74h560" stroke="#1a212c"/>
-              <g font-family="Cascadia Mono, monospace" font-size="12" fill="#e8ecf2">
-                <text x="56" y="100">chrome.exe</text><text x="130" y="100">Google LLC</text><text x="330" y="100">1.4 GB</text><text x="420" y="100">820 MB</text><text x="520" y="100">ALLOWED</text>
-                <text x="56" y="132">curl.exe</text><text x="130" y="132">Unsigned</text><text x="330" y="132">12 MB</text><text x="420" y="132">3 MB</text><text x="520" y="132">BLOCKED</text>
-                <text x="56" y="164">svchost.exe</text><text x="130" y="164">Microsoft</text><text x="330" y="164">98 MB</text><text x="420" y="164">140 MB</text><text x="520" y="164">SYSTEM</text>
-              </g>
-              <g>
-                <rect x="500" y="120" width="34" height="16" fill="#0c1016" stroke="#2a3442"/>
-                <circle cx="528" cy="128" r="6" fill="#ff8a80"/>
-              </g>
-              <path d="M40 196h560" stroke="#1a212c"/>
-              <g font-family="Cascadia Mono, monospace" font-size="12">
-                <text x="56" y="228" fill="#8e9bb0">FIREWALL MODE</text>
-                <text x="150" y="228" fill="#22d3ee">ASK TO CONNECT</text>
-                <text x="310" y="228" fill="#8e9bb0">CLICK TO BLOCK</text>
-                <text x="460" y="228" fill="#8e9bb0">BLOCK ALL</text>
-              </g>
-              <rect x="140" y="238" width="160" height="3" fill="#22d3ee"/>
-              <g font-family="Cascadia Mono, monospace" font-size="11" fill="#8e9bb0">
-                <text x="56" y="286">Unknown apps are blocked until you answer. Rules persist across reboots.</text>
-              </g>
-            </svg>
+          <figure class="mockup mock mock-fw" role="img" aria-label="Kraxwire firewall: an app list with publisher, traffic and status, and the firewall mode switch with three modes">
+            <div class="mock-panel">
+              <div class="fw-row fw-head"><span data-cell>App</span><span data-cell>Publisher</span><span data-cell class="num col-in">In</span><span data-cell class="num">Out</span><span data-cell>Status</span></div>
+              <div class="fw-row"><span data-cell class="fw-app">chrome.exe</span><span data-cell>Google LLC</span><span data-cell class="num col-in">1.4 GB</span><span data-cell class="num">820 MB</span><span class="fw-status st-ok"><i data-dot></i><span data-cell>Allowed</span></span></div>
+              <div class="fw-row"><span data-cell class="fw-app">curl.exe</span><span data-cell class="muted">Unsigned</span><span data-cell class="num col-in">12 MB</span><span data-cell class="num">3 MB</span><span class="fw-status st-block"><i data-dot></i><span data-cell>Blocked</span></span></div>
+              <div class="fw-row"><span data-cell class="fw-app">svchost.exe</span><span data-cell>Microsoft</span><span data-cell class="num col-in">98 MB</span><span data-cell class="num">140 MB</span><span class="fw-status st-sys"><i data-dot></i><span data-cell>System</span></span></div>
+              <div class="fw-modes">
+                <span class="mock-label" data-cell>Firewall mode</span>
+                <div class="fw-seg"><span data-cell class="on">Ask to Connect</span><span data-cell>Click to Block</span><span data-cell>Block All</span></div>
+              </div>
+              <p class="mock-text muted fw-note">Unknown apps are blocked until you answer. Rules persist across reboots.</p>
+            </div>
           </figure>
           <div>
             <h3>Firewall</h3>
@@ -200,26 +175,19 @@
           </div>
         </div>
         <div class="showcase">
-          <figure class="mockup">
-            <svg viewBox="0 0 640 360" role="img" aria-label="Kraxwire alert: first connection, app changed, data plan, toasts stacked in the corner">
-              <rect width="640" height="360" fill="#0c1016"/>
-              <rect x="40" y="40" width="560" height="280" fill="#111620" stroke="#1a212c"/>
-              <g font-family="Cascadia Mono, monospace" font-size="12">
-                <text x="56" y="70" fill="#8e9bb0">ALERTS</text>
-                <text x="56" y="100" fill="#e8ecf2">curl.exe initiated its first network connection to www.gnu.org</text>
-                <text x="56" y="122" fill="#8e9bb0">Today 14:02 · Important</text>
-                <text x="56" y="156" fill="#e8ecf2">chrome.exe: executable changed</text>
-                <text x="56" y="178" fill="#8e9bb0">Today 13:40 · Important</text>
-                <text x="56" y="212" fill="#e8ecf2">Traffic limit reached: 100 % of 3 GB</text>
-                <text x="56" y="234" fill="#8e9bb0">Today 12:15 · Data plan</text>
-              </g>
-              <g>
-                <rect x="380" y="252" width="220" height="52" fill="#0c1016" stroke="#22d3ee"/>
-                <path d="M380 252h12M588 304h-12" stroke="#22d3ee" stroke-width="2" fill="none"/>
-                <text x="394" y="272" font-family="Cascadia Mono, monospace" font-size="11" fill="#e8ecf2">Internet connection lost</text>
-                <text x="394" y="290" font-family="Cascadia Mono, monospace" font-size="11" fill="#8e9bb0">Adapter off · 14:03</text>
-              </g>
-            </svg>
+          <figure class="mockup mock mock-alerts" role="img" aria-label="Kraxwire alerts: first connection, app changed and data plan alerts in a list, and a toast for a lost internet connection">
+            <div class="mock-panel">
+              <div class="mock-bar"><span class="mock-label">Alerts</span><span class="mock-label">3 unread</span></div>
+              <ul class="al-list">
+                <li><i class="al-mark"></i><span><span class="mock-text al-title">curl.exe initiated its first network connection to www.gnu.org</span><span class="mock-text al-meta">Today 14:02 · Important</span></span></li>
+                <li><i class="al-mark"></i><span><span class="mock-text al-title">chrome.exe: executable changed</span><span class="mock-text al-meta">Today 13:40 · Important</span></span></li>
+                <li><i class="al-mark al-plan"></i><span><span class="mock-text al-title">Traffic limit reached: 100 % of 3 GB</span><span class="mock-text al-meta">Today 12:15 · Data plan</span></span></li>
+              </ul>
+              <div class="al-foot">
+                <span class="mock-text muted al-tray">Toasts stack in the corner · tray shows the unread count</span>
+                <div class="mock-toast"><span class="mock-text al-title">Internet connection lost</span><span class="mock-text al-meta">Adapter off · 14:03</span></div>
+              </div>
+            </div>
           </figure>
           <div>
             <h3>Alerts and popups</h3>
@@ -247,7 +215,7 @@
             <li>Verified end-to-end on a real Windows 11 VM (installer, service, firewall, alerts, tray); the GUI is also tested under Wine on Linux.</li>
             <li>The files are not code-signed, so Windows SmartScreen may warn the first time they run. Check the SHA-256 on the download page.</li>
             <li>It blocks with WFP user-mode filters of its own, so Windows Firewall's own state is irrelevant.</li>
-            <li>Updates: the site is the release server; <code>kraxwire-update.ps1</code> checks the manifest, downloads, verifies the SHA-256 and re-runs the installer.</li>
+            <li>Updates: one <code>setup.exe</code> installs and upgrades. The daily <code>kraxwire-update.exe</code> task asks this site for a newer one, checks its size and SHA-256, and runs it silently; data and rules stay.</li>
           </ul>
         </article>
       </div>
