@@ -329,7 +329,7 @@ impl Popups {
                 });
                 ui.add(
                     egui::Label::new(RichText::new(&r.app).small().color(theme::TEXT_DIM))
-                        .truncate(),
+                        .truncate().show_tooltip_when_elided(false),
                 )
                 .on_hover_text(&r.app);
                 ui.add_space(2.0);

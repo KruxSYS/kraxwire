@@ -78,6 +78,8 @@ impl KraxApp {
             None if cc.gl.is_some() => "glow (OpenGL)".to_string(),
             None => renderer.to_string(),
         };
+        let mut settings = views::settings::SettingsView::default();
+        settings.renderer = renderer.clone();
         KraxApp {
             backend,
             tab,
@@ -87,7 +89,7 @@ impl KraxApp {
             usage: Default::default(),
             firewall: views::firewall::FirewallView::new(),
             alerts: Default::default(),
-            settings: Default::default(),
+            settings,
             tray: Tray::new(&cc.egui_ctx),
             popups: Popups::default(),
             hidden: false,
@@ -696,8 +698,12 @@ impl KraxApp {
                 let room =
                     ui.available_width() - if self.relaunched_elevated { 0.0 } else { 190.0 };
                 ui.allocate_ui(Vec2::new(room.max(100.0), 20.0), |ui| {
-                    ui.add(egui::Label::new(RichText::new(text).color(theme::TEXT)).truncate())
-                        .on_hover_text(text);
+                    ui.add(
+                        egui::Label::new(RichText::new(text).color(theme::TEXT))
+                            .truncate()
+                            .show_tooltip_when_elided(false),
+                    )
+                    .on_hover_text(text);
                 });
                 if !self.relaunched_elevated {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -724,8 +730,12 @@ impl KraxApp {
                 ui.label(RichText::new("\u{2715}").color(theme::DANGER));
                 let room = ui.available_width() - 40.0;
                 ui.allocate_ui(Vec2::new(room.max(100.0), 20.0), |ui| {
-                    ui.add(egui::Label::new(RichText::new(&n).color(theme::TEXT)).truncate())
-                        .on_hover_text(&n);
+                    ui.add(
+                        egui::Label::new(RichText::new(&n).color(theme::TEXT))
+                            .truncate()
+                            .show_tooltip_when_elided(false),
+                    )
+                    .on_hover_text(&n);
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
@@ -855,7 +865,8 @@ impl KraxApp {
                             .extra_letter_spacing(0.6)
                             .color(theme::TEXT_DIM),
                     )
-                    .truncate(),
+                    .truncate()
+                    .show_tooltip_when_elided(false),
                 )
                 .on_hover_text(&left);
             });

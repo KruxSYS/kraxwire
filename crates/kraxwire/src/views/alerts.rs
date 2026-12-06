@@ -8,7 +8,7 @@ use kraxwire_core::ipc::Request;
 
 use crate::backend::{now_s, Backend};
 use crate::theme;
-use crate::views::{card, empty};
+use crate::views::{card, Tone};
 
 #[derive(Default)]
 pub struct AlertsView {
@@ -16,32 +16,39 @@ pub struct AlertsView {
     /// Scroll the selected row into view on the next frame (set by [`AlertsView::select`]).
     scroll_to_selected: bool,
     confirm_delete_all: bool,
+    /// Esc closed the detail pane: do not fall back to the newest alert.
+    selection_cleared: bool,
 }
 
 /// Colour and short glyph per alert type (stand-in for GlassWire's per-type icons).
 pub fn kind_style(k: AlertKind) -> (Color32, &'static str) {
     match k {
-        AlertKind::FirstNetworkActivity => (theme::OUTGOING, "\u{2605}"),
+        AlertKind::FirstNetworkActivity => (theme::ACCENT, "\u{2605}"),
         AlertKind::AppInfoChanged => (theme::WARN, "\u{21bb}"),
         AlertKind::SystemFileChanged => (theme::DANGER, "\u{2691}"),
         AlertKind::DeviceListChanged => (theme::TEXT_DIM, "\u{2302}"),
         AlertKind::AwayReport => (theme::TEXT_DIM, "\u{263e}"),
         AlertKind::ArpChanged => (theme::DANGER, "\u{26a0}"),
-        AlertKind::DataPlan => (theme::INCOMING, "\u{25d4}"),
+        AlertKind::DataPlan => (theme::WARN, "\u{25d4}"),
         AlertKind::ProxyChanged => (theme::WARN, "\u{21c4}"),
         AlertKind::DnsServersChanged => (theme::WARN, "\u{2261}"),
         AlertKind::InternetAccess => (theme::TEXT_DIM, "\u{25cf}"),
         AlertKind::RdpSession => (theme::WARN, "\u{25a3}"),
         AlertKind::SecuritySettings => (theme::DANGER, "\u{25c6}"),
-        AlertKind::AskToConnect => (theme::ACCENT, "?"),
+        AlertKind::AskToConnect => (theme::WARN, "?"),
     }
 }
 
 fn icon(ui: &mut egui::Ui, k: AlertKind, size: f32) {
     let (c, g) = kind_style(k);
     let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    ui.painter()
-        .circle_filled(r.center(), size / 2.0, c.gamma_multiply(0.25));
+    ui.painter().rect(
+        r,
+        0,
+        c.gamma_multiply(0.16),
+        egui::Stroke::new(1.0, c.gamma_multiply(0.45)),
+        egui::StrokeKind::Inside,
+    );
     ui.painter().text(
         r.center(),
         egui::Align2::CENTER_CENTER,
@@ -71,7 +78,16 @@ impl AlertsView {
         let q = w.alerts.clone();
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{unread} unread")).font(theme::medium(14.0)));
+            ui.label(theme::label("ALERTS").color(theme::ACCENT));
+            ui.label(
+                RichText::new(format!("{unread} unread"))
+                    .font(theme::mono(13.0))
+                    .color(if unread > 0 {
+                        theme::TEXT
+                    } else {
+                        theme::TEXT_DIM
+                    }),
+            );
             ui.add_space(12.0);
             let kind_label = q.kind.map(|k| k.label()).unwrap_or("All alert types");
             egui::ComboBox::from_id_salt("alert-kind")
@@ -109,12 +125,16 @@ impl AlertsView {
                     }
                 });
             let mut unread_only = q.unread_only;
-            if ui.checkbox(&mut unread_only, "Unread only").changed() {
+            if crate::views::toggle(ui, &mut unread_only, "Unread only").changed() {
                 be.set_wants(|w| w.alerts.unread_only = unread_only);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .add_enabled(can_change, egui::Button::new("Delete all"))
+                    .add_enabled(
+                        can_change,
+                        crate::views::tone_button("Delete all", Tone::Danger),
+                    )
+                    .on_disabled_hover_text("Needs administrator rights")
                     .clicked()
                 {
                     self.confirm_delete_all = true;
@@ -130,11 +150,44 @@ impl AlertsView {
         ui.add_space(6.0);
 
         if alerts.is_empty() {
-            empty(ui, "No alerts.");
+            let filtered = q.kind.is_some() || q.severity.is_some() || q.unread_only;
+            if filtered {
+                if crate::views::empty_state(
+                    ui,
+                    "STATE / EMPTY",
+                    "No alerts match these filters",
+                    "Other alerts are hidden by the type, severity or unread filter.",
+                    &["Clear filters"],
+                ) == Some(0)
+                {
+                    be.set_wants(|w| {
+                        w.alerts.kind = None;
+                        w.alerts.severity = None;
+                        w.alerts.unread_only = false;
+                    });
+                }
+            } else {
+                crate::views::empty_state(
+                    ui,
+                    "STATE / EMPTY",
+                    "No alerts yet",
+                    "Kraxwire lists apps that use the network for the first time, changed apps, \
+                     data plan warnings and changes to your network and security settings here.",
+                    &[],
+                );
+            }
             self.dialogs(ui, be);
             return;
         }
         let now = now_s();
+        // The newest alert is shown (and highlighted) until another is picked or Esc closes it.
+        if !self.selection_cleared
+            && self
+                .selected
+                .is_none_or(|id| !alerts.iter().any(|a| a.id == id))
+        {
+            self.selected = alerts.first().map(|a| a.id);
+        }
         // Fixed rectangles (as the Firewall tab since M11): a long path or hash in the detail
         // pane can no longer widen it past the window and push the status bar out of view.
         let full = ui.available_rect_before_wrap();
@@ -163,15 +216,12 @@ impl AlertsView {
                                 let g = group_of(a.ts, now);
                                 if g != group {
                                     group = g;
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new(g.to_uppercase())
-                                            .font(theme::condensed(12.5))
-                                            .color(theme::TEXT_DIM),
-                                    );
+                                    ui.add_space(6.0);
+                                    ui.label(theme::label(g));
                                 }
                                 if self.row(ui, a) {
                                     self.selected = Some(a.id);
+                                    self.selection_cleared = false;
                                     if !a.read {
                                         be.send(Request::MarkAlerts {
                                             sel: AlertSel::Ids(vec![a.id]),
@@ -193,9 +243,17 @@ impl AlertsView {
                     let sel = self
                         .selected
                         .and_then(|id| alerts.iter().find(|a| a.id == id))
-                        .or_else(|| alerts.first());
+                        .or_else(|| alerts.first().filter(|_| !self.selection_cleared));
                     if let Some(a) = sel {
                         self.detail(ui, be, a, can_change);
+                    } else {
+                        crate::views::empty_state(
+                            ui,
+                            "ALERT / NONE",
+                            "No alert selected",
+                            "Select an alert in the list to see its details.",
+                            &[],
+                        );
                     }
                 },
             );
@@ -206,77 +264,96 @@ impl AlertsView {
     /// Select an alert (a clicked toast) and bring its row into view.
     pub fn select(&mut self, id: i64) {
         self.selected = Some(id);
+        self.selection_cleared = false;
         self.scroll_to_selected = true;
     }
 
     fn row(&mut self, ui: &mut egui::Ui, a: &Alert) -> bool {
-        let (rect, resp) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::click());
         let selected = self.selected == Some(a.id);
-        if selected && self.scroll_to_selected {
+        let scroll = selected && self.scroll_to_selected;
+        let resp = crate::views::list_row(ui, ui.id().with(("alert-row", a.id)), selected, |ui| {
+            // unread: cyan LED and a SemiBold title (not colour alone)
+            if !a.read {
+                crate::views::led(ui, theme::ACCENT);
+            } else {
+                // same width as the LED, so read and unread rows line up
+                ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+            }
+            icon(ui, a.kind, 26.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let when = if group_of(a.ts, now_s()) == "Older" {
+                    theme::date_time(a.ts)
+                } else {
+                    theme::hm(a.ts)
+                };
+                ui.label(
+                    RichText::new(when)
+                        .font(theme::mono(11.5))
+                        .color(theme::TEXT_DIM),
+                );
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let title = RichText::new(&a.title).font(if a.read {
+                            egui::FontId::proportional(14.0)
+                        } else {
+                            theme::semibold(14.0)
+                        });
+                        let mut head = a.title.clone();
+                        if let Some(app) = &a.app {
+                            head.push_str(" \u{00b7} ");
+                            head.push_str(&theme::app_name(app));
+                        }
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::Label::new(if a.read {
+                                    title.color(theme::TEXT_SOFT)
+                                } else {
+                                    title
+                                })
+                                .truncate()
+                                .show_tooltip_when_elided(false),
+                            )
+                            .on_hover_text(&head);
+                            if let Some(app) = &a.app {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(theme::app_name(app))
+                                            .font(theme::mono(11.5))
+                                            .color(theme::TEXT_DIM),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                        });
+                        ui.add(
+                            egui::Label::new(RichText::new(&a.body).small().color(theme::TEXT_DIM))
+                                .truncate()
+                                .show_tooltip_when_elided(false),
+                        )
+                        .on_hover_text(&a.body);
+                    });
+                });
+            });
+        });
+        if scroll {
             resp.scroll_to_me(Some(Align::Center));
             self.scroll_to_selected = false;
         }
-        let p = ui.painter();
-        if selected {
-            p.rect_filled(rect, 3, theme::PANEL_HI);
-        } else if resp.hovered() {
-            p.rect_filled(rect, 3, theme::PANEL);
-        }
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(rect.shrink2(Vec2::new(8.0, 4.0)))
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        if !a.read {
-            crate::views::dot(&mut child, theme::ACCENT);
-        } else {
-            child.add_space(10.0);
-        }
-        icon(&mut child, a.kind, 28.0);
-        child.vertical(|ui| {
-            ui.horizontal(|ui| {
-                let title = RichText::new(&a.title).font(if a.read {
-                    egui::FontId::proportional(14.0)
-                } else {
-                    theme::medium(14.0)
-                });
-                ui.label(if a.read {
-                    title.color(theme::TEXT_DIM)
-                } else {
-                    title
-                });
-                if let Some(app) = &a.app {
-                    ui.label(
-                        RichText::new(theme::app_name(app))
-                            .small()
-                            .color(theme::TEXT_DIM),
-                    );
-                }
-            });
-            ui.add(
-                egui::Label::new(RichText::new(&a.body).small().color(theme::TEXT_DIM)).truncate(),
-            );
-        });
-        child.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let when = if group_of(a.ts, now_s()) == "Older" {
-                theme::date_time(a.ts)
-            } else {
-                theme::hm(a.ts)
-            };
-            ui.label(RichText::new(when).small().color(theme::TEXT_DIM));
-        });
         resp.clicked()
     }
 
     fn detail(&mut self, ui: &mut egui::Ui, be: &Backend, a: &Alert, can_change: bool) {
         card(ui, |ui| {
             ui.set_min_size(Vec2::new(ui.available_width(), 200.0));
+            crate::views::panel_label(ui, "ALERT /", a.kind.label(), None);
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
                 icon(ui, a.kind, 34.0);
                 ui.vertical(|ui| {
                     ui.add(
-                        egui::Label::new(RichText::new(&a.title).font(theme::heading(18.0))).wrap(),
+                        egui::Label::new(RichText::new(&a.title).font(theme::semibold(18.0)))
+                            .wrap(),
                     );
                     ui.label(
                         RichText::new(format!(
@@ -288,13 +365,13 @@ impl AlertsView {
                                 Severity::Log => "Log",
                             }
                         ))
-                        .small()
+                        .font(theme::mono(11.0))
                         .color(theme::TEXT_DIM),
                     );
                 });
             });
             ui.add_space(8.0);
-            ui.add(egui::Label::new(&a.body).wrap());
+            ui.add(egui::Label::new(RichText::new(&a.body).color(theme::TEXT_SOFT)).wrap());
             ui.add_space(8.0);
             if let Some(app) = &a.app {
                 ui.horizontal(|ui| {
@@ -335,7 +412,11 @@ impl AlertsView {
                     });
                 }
                 if ui
-                    .add_enabled(can_change, egui::Button::new("Delete alert"))
+                    .add_enabled(
+                        can_change,
+                        crate::views::tone_button("Delete alert", Tone::Danger),
+                    )
+                    .on_disabled_hover_text("Needs administrator rights")
                     .clicked()
                 {
                     be.send(Request::DeleteAlerts {
@@ -379,8 +460,9 @@ impl AlertsView {
         self.selected.is_some()
     }
 
-    /// Close the detail pane (Esc).
+    /// Close the detail pane (Esc); it stays empty until a row is clicked.
     pub fn clear_selection(&mut self) {
         self.selected = None;
+        self.selection_cleared = true;
     }
 }

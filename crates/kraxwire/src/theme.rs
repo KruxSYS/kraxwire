@@ -488,13 +488,21 @@ pub fn kv_row(ui: &mut egui::Ui, k: &str, v: &str, copy: bool) {
                     ui.ctx().copy_text(v.to_string());
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(v).small()).truncate())
-                        .on_hover_text(v);
+                    ui.add(
+                        egui::Label::new(RichText::new(v).small())
+                            .truncate()
+                            .show_tooltip_when_elided(false),
+                    )
+                    .on_hover_text(v);
                 });
             });
         } else {
-            ui.add(egui::Label::new(RichText::new(v).small()).truncate())
-                .on_hover_text(v);
+            ui.add(
+                egui::Label::new(RichText::new(v).small())
+                    .truncate()
+                    .show_tooltip_when_elided(false),
+            )
+            .on_hover_text(v);
         }
     });
 }

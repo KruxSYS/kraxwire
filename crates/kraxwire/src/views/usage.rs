@@ -182,46 +182,46 @@ impl UsageView {
                 card(ui, |ui| {
                     ui.set_width(w);
                     ui.vertical(|ui| {
-                    let pct = percent_used(plan, used);
-                    let (word, tone) = if pct >= 100 {
-                        ("Limit reached", Tone::Danger)
-                    } else if pct >= 75 {
-                        ("Nearing limit", Tone::Warn)
-                    } else {
-                        ("On track", Tone::Ok)
-                    };
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            theme::label(format!("Data plan \u{00b7} {:?}", plan.period))
-                                .size(10.5),
+                        let pct = percent_used(plan, used);
+                        let (word, tone) = if pct >= 100 {
+                            ("Limit reached", Tone::Danger)
+                        } else if pct >= 75 {
+                            ("Nearing limit", Tone::Warn)
+                        } else {
+                            ("On track", Tone::Ok)
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                theme::label(format!("Data plan \u{00b7} {:?}", plan.period))
+                                    .size(10.5),
+                            );
+                            let bw = crate::views::badge_width(ui, word);
+                            ui.add_space((ui.available_width() - bw).max(0.0));
+                            crate::views::badge(ui, word, tone);
+                        });
+                        let (rect, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 6.0),
+                            egui::Sense::hover(),
                         );
-                        let bw = crate::views::badge_width(ui, word);
-                        ui.add_space((ui.available_width() - bw).max(0.0));
-                        crate::views::badge(ui, word, tone);
-                    });
-                    let (rect, _) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 6.0),
-                        egui::Sense::hover(),
-                    );
-                    ui.painter().rect_filled(rect, 0, theme::CONTROL);
-                    let frac = (pct as f32 / 100.0).min(1.0);
-                    ui.painter().rect_filled(
-                        egui::Rect::from_min_size(
-                            rect.min,
-                            Vec2::new(rect.width() * frac, rect.height()),
-                        ),
-                        0,
-                        tone.color(),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "{} of {} ({pct}%)",
-                            theme::bytes(used),
-                            theme::bytes(plan.limit_bytes)
-                        ))
-                        .font(theme::mono(12.5))
-                        .color(tone.color()),
-                    );
+                        ui.painter().rect_filled(rect, 0, theme::CONTROL);
+                        let frac = (pct as f32 / 100.0).min(1.0);
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(
+                                rect.min,
+                                Vec2::new(rect.width() * frac, rect.height()),
+                            ),
+                            0,
+                            tone.color(),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} of {} ({pct}%)",
+                                theme::bytes(used),
+                                theme::bytes(plan.limit_bytes)
+                            ))
+                            .font(theme::mono(12.5))
+                            .color(tone.color()),
+                        );
                     });
                 });
             }
@@ -304,8 +304,12 @@ impl UsageView {
                         crate::views::cell(ui, name_w, Align::Min, |ui| {
                             if q.group == UsageGroup::App {
                                 theme::app_chip(ui, &e.key, 20.0);
-                                ui.add(egui::Label::new(theme::app_name(&e.key)).truncate())
-                                    .on_hover_text(&e.key);
+                                ui.add(
+                                    egui::Label::new(theme::app_name(&e.key))
+                                        .truncate()
+                                        .show_tooltip_when_elided(false),
+                                )
+                                .on_hover_text(&e.key);
                             } else {
                                 let label = e.label.clone().unwrap_or_else(|| e.key.clone());
                                 let hover = if label != e.key {
@@ -313,8 +317,12 @@ impl UsageView {
                                 } else {
                                     label.clone()
                                 };
-                                ui.add(egui::Label::new(&label).truncate())
-                                    .on_hover_text(hover);
+                                ui.add(
+                                    egui::Label::new(&label)
+                                        .truncate()
+                                        .show_tooltip_when_elided(false),
+                                )
+                                .on_hover_text(hover);
                             }
                         });
                         if bar_w > 40.0 {
@@ -341,48 +349,53 @@ impl UsageView {
     }
 
     /// Direction and WAN/LAN filters and Export as CSV (laid out right to left).
-    fn filters(&mut self, ui: &mut egui::Ui, be: &Backend, q: &kraxwire_core::aggregate::UsageQuery) {
-            if ui.button("Export as CSV").clicked() {
-                self.notice = Some(self.export_csv(be));
-            }
-            let net_idx = match q.net {
-                NetFilter::Both => 0,
-                NetFilter::Wan => 1,
-                NetFilter::Lan => 2,
-            };
-            egui::ComboBox::from_id_salt("net")
-                .selected_text(["WAN & LAN", "WAN", "LAN"][net_idx])
-                .show_ui(ui, |ui| {
-                    for (i, n) in [NetFilter::Both, NetFilter::Wan, NetFilter::Lan]
-                        .into_iter()
-                        .enumerate()
+    fn filters(
+        &mut self,
+        ui: &mut egui::Ui,
+        be: &Backend,
+        q: &kraxwire_core::aggregate::UsageQuery,
+    ) {
+        if ui.button("Export as CSV").clicked() {
+            self.notice = Some(self.export_csv(be));
+        }
+        let net_idx = match q.net {
+            NetFilter::Both => 0,
+            NetFilter::Wan => 1,
+            NetFilter::Lan => 2,
+        };
+        egui::ComboBox::from_id_salt("net")
+            .selected_text(["WAN & LAN", "WAN", "LAN"][net_idx])
+            .show_ui(ui, |ui| {
+                for (i, n) in [NetFilter::Both, NetFilter::Wan, NetFilter::Lan]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if ui
+                        .selectable_label(i == net_idx, ["WAN & LAN", "WAN", "LAN"][i])
+                        .clicked()
                     {
-                        if ui
-                            .selectable_label(i == net_idx, ["WAN & LAN", "WAN", "LAN"][i])
-                            .clicked()
-                        {
-                            be.set_wants(|w| w.usage.net = n);
-                        }
+                        be.set_wants(|w| w.usage.net = n);
                     }
-                });
-            let dir_idx = match q.direction {
-                DirFilter::Both => 0,
-                DirFilter::In => 1,
-                DirFilter::Out => 2,
-            };
-            let dir_labels = ["Incoming & Outgoing", "Incoming", "Outgoing"];
-            egui::ComboBox::from_id_salt("dir")
-                .selected_text(dir_labels[dir_idx])
-                .show_ui(ui, |ui| {
-                    for (i, d) in [DirFilter::Both, DirFilter::In, DirFilter::Out]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        if ui.selectable_label(i == dir_idx, dir_labels[i]).clicked() {
-                            be.set_wants(|w| w.usage.direction = d);
-                        }
+                }
+            });
+        let dir_idx = match q.direction {
+            DirFilter::Both => 0,
+            DirFilter::In => 1,
+            DirFilter::Out => 2,
+        };
+        let dir_labels = ["Incoming & Outgoing", "Incoming", "Outgoing"];
+        egui::ComboBox::from_id_salt("dir")
+            .selected_text(dir_labels[dir_idx])
+            .show_ui(ui, |ui| {
+                for (i, d) in [DirFilter::Both, DirFilter::In, DirFilter::Out]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if ui.selectable_label(i == dir_idx, dir_labels[i]).clicked() {
+                        be.set_wants(|w| w.usage.direction = d);
                     }
-                });
+                }
+            });
     }
 
     /// Write the current breakdown to `Documents\Kraxwire usage <from>.csv` (or the working

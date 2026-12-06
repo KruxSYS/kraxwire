@@ -411,8 +411,12 @@ pub fn list_row(
 
 /// A label that never grows past the space it is given: ellipsized, full text on hover.
 pub fn truncated(ui: &mut egui::Ui, text: RichText, full: &str) -> egui::Response {
-    ui.add(egui::Label::new(text).truncate())
-        .on_hover_text(full)
+    ui.add(
+        egui::Label::new(text)
+            .truncate()
+            .show_tooltip_when_elided(false),
+    )
+    .on_hover_text(full)
 }
 
 /// Fixed-width cell inside a row (columns that line up across rows).

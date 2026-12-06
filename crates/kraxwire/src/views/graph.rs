@@ -249,7 +249,8 @@ impl GraphView {
                         } else {
                             egui::FontId::proportional(14.0)
                         }))
-                        .truncate(),
+                        .truncate()
+                        .show_tooltip_when_elided(false),
                     )
                     .on_hover_text(label);
                 });
@@ -421,11 +422,7 @@ impl GraphView {
             } else {
                 "\u{2014}".to_string()
             };
-            let g = p.layout_no_wrap(
-                format!("{arrow} {label} {value}"),
-                theme::mono(12.5),
-                c,
-            );
+            let g = p.layout_no_wrap(format!("{arrow} {label} {value}"), theme::mono(12.5), c);
             let wdt = g.size().x;
             p.galley(Pos2::new(x + 14.0, ty - g.size().y / 2.0), g, c);
             x += wdt + 30.0;
@@ -479,9 +476,15 @@ impl GraphView {
                     .layout(Layout::top_down(Align::Center)),
             );
             child.label(theme::label("STATE / EMPTY").color(theme::ACCENT));
-            child.label(RichText::new("No traffic recorded in this range").font(theme::semibold(15.0)));
-            if !matches!(w.scale, GraphScale::Hours24 | GraphScale::Week | GraphScale::Month)
-                && child.add(crate::views::primary_button("Show 24 hours")).clicked()
+            child.label(
+                RichText::new("No traffic recorded in this range").font(theme::semibold(15.0)),
+            );
+            if !matches!(
+                w.scale,
+                GraphScale::Hours24 | GraphScale::Week | GraphScale::Month
+            ) && child
+                .add(crate::views::primary_button("Show 24 hours"))
+                .clicked()
             {
                 be.set_wants(|w| {
                     w.scale = GraphScale::Hours24;
@@ -588,14 +591,11 @@ impl GraphView {
                 );
                 if rates.is_empty() {
                     ui.label(
-                        RichText::new("No network activity right now")
-                            .font(theme::semibold(14.0)),
+                        RichText::new("No network activity right now").font(theme::semibold(14.0)),
                     );
                     ui.label(
-                        RichText::new(
-                            "Apps appear here as soon as they send or receive data.",
-                        )
-                        .color(theme::TEXT_SOFT),
+                        RichText::new("Apps appear here as soon as they send or receive data.")
+                            .color(theme::TEXT_SOFT),
                     );
                     return;
                 }

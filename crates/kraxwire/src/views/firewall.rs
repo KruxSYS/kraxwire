@@ -196,7 +196,8 @@ impl FirewallView {
                 } else {
                     theme::TEXT_SOFT
                 }))
-                .truncate(),
+                .truncate()
+                .show_tooltip_when_elided(false),
             )
             .on_hover_text(&text);
         });
@@ -218,8 +219,8 @@ impl FirewallView {
                     ui.add_enabled_ui(can_change, |ui| {
                         crate::views::toggle(ui, &mut self.remember, "Remember my choice")
                             .on_hover_text(
-                                "Keep the answer as a rule (otherwise it lasts until the app exits)",
-                            )
+                            "Keep the answer as a rule (otherwise it lasts until the app exits)",
+                        )
                     });
                 });
             });
@@ -426,7 +427,7 @@ impl FirewallView {
                                                     RichText::new(theme::app_name(k))
                                                         .font(theme::semibold(14.0)),
                                                 )
-                                                .truncate(),
+                                                .truncate().show_tooltip_when_elided(false),
                                             )
                                             .on_hover_text(k.as_str());
                                             let (p, c) = match info.and_then(|i| i.publisher.clone()) {
@@ -438,7 +439,7 @@ impl FirewallView {
                                             };
                                             ui.add(
                                                 egui::Label::new(RichText::new(&p).small().color(c))
-                                                    .truncate(),
+                                                    .truncate().show_tooltip_when_elided(false),
                                             )
                                             .on_hover_text(&p);
                                         });
@@ -612,12 +613,14 @@ impl FirewallView {
                     );
                     ui.add(
                         egui::Label::new(RichText::new(&head).font(theme::semibold(14.0)))
-                            .truncate(),
+                            .truncate()
+                            .show_tooltip_when_elided(false),
                     )
                     .on_hover_text(&head);
                     ui.add(
                         egui::Label::new(RichText::new(&detail).small().color(theme::TEXT_DIM))
-                            .truncate(),
+                            .truncate()
+                            .show_tooltip_when_elided(false),
                     )
                     .on_hover_text(&detail);
                 });
@@ -1047,23 +1050,31 @@ fn block_switch(ui: &mut egui::Ui, label: &str, blocked: bool, enabled: bool) ->
     };
     let hovered = resp.hovered() && enabled;
     let (fill, stroke, text) = if blocked {
-        (
-            theme::DANGER,
-            theme::DANGER,
-            theme::ON_DANGER,
-        )
+        (theme::DANGER, theme::DANGER, theme::ON_DANGER)
     } else {
         (
             theme::CONTROL,
-            if hovered { theme::ACCENT } else { theme::LINE_2 },
-            if hovered { theme::TEXT } else { theme::TEXT_DIM },
+            if hovered {
+                theme::ACCENT
+            } else {
+                theme::LINE_2
+            },
+            if hovered {
+                theme::TEXT
+            } else {
+                theme::TEXT_DIM
+            },
         )
     };
     let p = ui.painter();
     p.rect(
         rect,
         egui::CornerRadius::same(theme::RADIUS),
-        if enabled { fill } else { fill.gamma_multiply(0.5) },
+        if enabled {
+            fill
+        } else {
+            fill.gamma_multiply(0.5)
+        },
         Stroke::new(1.0, if enabled { stroke } else { theme::LINE }),
         egui::StrokeKind::Inside,
     );
@@ -1072,7 +1083,11 @@ fn block_switch(ui: &mut egui::Ui, label: &str, blocked: bool, enabled: bool) ->
         egui::Align2::CENTER_CENTER,
         label,
         theme::mono_strong(11.5),
-        if enabled { text } else { theme::TEXT_DIM.gamma_multiply(0.6) },
+        if enabled {
+            text
+        } else {
+            theme::TEXT_DIM.gamma_multiply(0.6)
+        },
     );
     theme::focus_ring(ui, &resp);
     // With Sense::hover a disabled switch never reports a click.
@@ -1126,9 +1141,17 @@ mod tests {
         // the row never needs more than the width it was given (once App has its minimum)
         for w in [520.0f32, 600.0, 700.0, 900.0, 1400.0] {
             let c = Columns::fit(w);
-            let used = CHIP_W + c.app + c.traffic + c.conns + STATUS_W + BLOCK_W
+            let used = CHIP_W
+                + c.app
+                + c.traffic
+                + c.conns
+                + STATUS_W
+                + BLOCK_W
                 + 8.0 * (4.0 + (c.traffic > 0.0) as u8 as f32 + (c.conns > 0.0) as u8 as f32);
-            assert!(used <= w.max(APP_MIN + CHIP_W + STATUS_W + BLOCK_W + 32.0) + 0.5, "{w}: {c:?}");
+            assert!(
+                used <= w.max(APP_MIN + CHIP_W + STATUS_W + BLOCK_W + 32.0) + 0.5,
+                "{w}: {c:?}"
+            );
         }
     }
 
@@ -1136,9 +1159,15 @@ mod tests {
     fn status_badges_keep_the_old_wording_as_tooltip() {
         use FirewallMode::*;
         assert_eq!(status_text(None, true, ClickToBlock, false).0, "Allowed");
-        assert_eq!(status_text(None, false, ClickToBlock, false).2, "Allowed (firewall off)");
+        assert_eq!(
+            status_text(None, false, ClickToBlock, false).2,
+            "Allowed (firewall off)"
+        );
         assert_eq!(status_text(None, true, AskToConnect, false).1, Tone::Warn);
-        assert_eq!(status_text(None, true, BlockAll, false).2, "Blocked (Block All)");
+        assert_eq!(
+            status_text(None, true, BlockAll, false).2,
+            "Blocked (Block All)"
+        );
         assert_eq!(status_text(None, true, BlockAll, true).0, "Essential");
     }
 

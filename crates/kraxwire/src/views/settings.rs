@@ -13,7 +13,7 @@ use kraxwire_core::settings::{Settings, SpeedUnits};
 use crate::backend::{now_s, Backend};
 use crate::theme;
 use crate::tray::SNOOZE_CHOICES;
-use crate::views::{card, empty};
+use crate::views::{card, empty_state};
 
 #[derive(Default)]
 pub struct SettingsView {
@@ -28,18 +28,44 @@ pub struct SettingsView {
     autostart: Option<Option<bool>>,
     notice: Option<(String, bool)>,
     confirm_clear: Option<(i64, &'static str)>,
+    /// Renderer in use (window), shown in About.
+    pub renderer: String,
 }
 
 const UNITS: [(&str, u64); 3] = [("MB", 1 << 20), ("GB", 1 << 30), ("TB", 1 << 40)];
 
-fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+/// A numbered settings section (`01  General - - -`) in a square card.
+fn section(ui: &mut egui::Ui, idx: &str, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     card(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(title).font(theme::heading(17.0)));
-        ui.add_space(4.0);
+        crate::views::section_title(ui, idx, title);
+        ui.add_space(6.0);
         add(ui);
     });
-    ui.add_space(8.0);
+    ui.add_space(12.0);
+}
+
+/// One choice out of a few, as the shared segmented control.
+fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, opts: &[(T, &str)]) {
+    let labels: Vec<&str> = opts.iter().map(|(_, l)| *l).collect();
+    let active = opts.iter().position(|(v, _)| v == value).unwrap_or(0);
+    if let Some(i) = crate::views::segmented(ui, &labels, active) {
+        *value = opts[i].0;
+    }
+}
+
+/// Label column of the settings grids (same width everywhere, so controls line up).
+const LABEL_W: f32 = 190.0;
+
+fn row_label(ui: &mut egui::Ui, text: &str) {
+    crate::views::cell(ui, LABEL_W, Align::Min, |ui| {
+        ui.add(
+            egui::Label::new(text)
+                .truncate()
+                .show_tooltip_when_elided(false),
+        )
+        .on_hover_text(text);
+    });
 }
 
 impl SettingsView {
@@ -73,35 +99,57 @@ impl SettingsView {
         self.sync(be);
         let can_change = be.model().can_change;
         let Some(mut d) = self.draft.clone() else {
-            empty(ui, "Loading settings\u{2026}");
+            empty_state(ui, "STATE / LOADING", "Loading settings\u{2026}", "", &[]);
             return;
         };
         let dirty = self.draft != self.base;
         let ess_dirty = self.essentials != self.essentials_base;
 
-        // ---- header with save / revert
+        // ---- save bar: title, state badges, Revert / Save (stays above the scrolled sections)
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Settings").font(theme::heading(22.0)));
+            ui.label(theme::label("SYS / CONFIG").color(theme::ACCENT));
+            ui.label(RichText::new("Settings").font(theme::semibold(20.0)));
+            ui.add_space(8.0);
             if !can_change {
-                ui.label(
-                    RichText::new("Read-only: saving needs administrator rights.")
-                        .color(theme::WARN),
-                );
-                if ui.button("Restart as administrator").clicked() {
+                crate::views::badge(ui, "Read-only", crate::views::Tone::Warn)
+                    .on_hover_text("Saving needs administrator rights.");
+                if ui
+                    .add(crate::views::tone_button(
+                        "Restart as administrator",
+                        crate::views::Tone::Warn,
+                    ))
+                    .clicked()
+                {
                     match crate::backend::relaunch_elevated() {
                         Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
                         Err(e) => self.notice = Some((e, true)),
                     }
                 }
+            } else if dirty || ess_dirty {
+                crate::views::badge(ui, "Unsaved changes", crate::views::Tone::Warn);
+            } else if let Some((n, err)) = self.notice.clone() {
+                crate::views::badge(
+                    ui,
+                    if err { "Error" } else { "Saved" },
+                    if err {
+                        crate::views::Tone::Danger
+                    } else {
+                        crate::views::Tone::Ok
+                    },
+                )
+                .on_hover_text(&n);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add_enabled(
                         can_change && (dirty || ess_dirty),
-                        egui::Button::new(RichText::new("Save").color(theme::BG))
-                            .fill(theme::ACCENT)
-                            .min_size(Vec2::new(80.0, 26.0)),
+                        crate::views::primary_button("Save"),
                     )
+                    .on_disabled_hover_text(if can_change {
+                        "Nothing to save"
+                    } else {
+                        "Needs administrator rights"
+                    })
                     .clicked()
                 {
                     if dirty {
@@ -126,7 +174,10 @@ impl SettingsView {
                     self.notice = Some(("Settings saved.".into(), false));
                 }
                 if ui
-                    .add_enabled(dirty || ess_dirty, egui::Button::new("Revert"))
+                    .add_enabled(
+                        dirty || ess_dirty,
+                        egui::Button::new("Revert").min_size(Vec2::new(80.0, 28.0)),
+                    )
                     .clicked()
                 {
                     self.draft = self.base.clone();
@@ -134,31 +185,39 @@ impl SettingsView {
                 }
             });
         });
-        if let Some((n, err)) = self.notice.clone() {
+        if let Some((n, true)) = self.notice.clone() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(n).color(if err { theme::DANGER } else { theme::OK }));
-                if ui.small_button("\u{2715}").clicked() {
+                ui.label(RichText::new(format!("\u{2715} {n}")).color(theme::DANGER));
+                if ui
+                    .add(egui::Button::new("\u{2715}").frame(false))
+                    .on_hover_text("Dismiss")
+                    .clicked()
+                {
                     self.notice = None;
                 }
             });
         }
-        ui.add_space(6.0);
+        ui.add_space(8.0);
 
         egui::ScrollArea::vertical()
             .id_salt("settings")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.add_enabled_ui(can_change, |ui| {
-                    let half = (ui.available_width() - 12.0) / 2.0;
+                let two = ui.available_width() >= 1040.0;
+                if two {
+                    // leave room for the scroll bar on the right
+                    let half = (ui.available_width() - 12.0 - 12.0) / 2.0;
                     ui.horizontal_top(|ui| {
                         ui.allocate_ui_with_layout(
                             Vec2::new(half, 0.0),
                             Layout::top_down(Align::Min),
                             |ui| {
-                                self.general(ui, &mut d);
-                                self.graph(ui, &mut d);
-                                self.notifications(ui, be, &mut d);
-                                self.alerts(ui, &mut d);
+                                ui.add_enabled_ui(can_change, |ui| {
+                                    self.general(ui, &mut d);
+                                    self.graph(ui, &mut d);
+                                    self.notifications(ui, be, &mut d);
+                                    self.alerts(ui, &mut d);
+                                });
                             },
                         );
                         ui.add_space(12.0);
@@ -166,13 +225,27 @@ impl SettingsView {
                             Vec2::new(half, 0.0),
                             Layout::top_down(Align::Min),
                             |ui| {
-                                self.data_plan(ui, &mut d);
-                                self.history(ui, &mut d);
-                                self.essentials(ui);
+                                ui.add_enabled_ui(can_change, |ui| {
+                                    self.data_plan(ui, &mut d);
+                                    self.history(ui, &mut d);
+                                    self.essentials(ui);
+                                });
+                                self.about(ui, can_change);
                             },
                         );
                     });
-                });
+                } else {
+                    ui.add_enabled_ui(can_change, |ui| {
+                        self.general(ui, &mut d);
+                        self.graph(ui, &mut d);
+                        self.notifications(ui, be, &mut d);
+                        self.alerts(ui, &mut d);
+                        self.data_plan(ui, &mut d);
+                        self.history(ui, &mut d);
+                        self.essentials(ui);
+                    });
+                    self.about(ui, can_change);
+                }
             });
         if Some(&d) != self.draft.as_ref() {
             self.draft = Some(d);
@@ -181,13 +254,16 @@ impl SettingsView {
     }
 
     fn general(&mut self, ui: &mut egui::Ui, d: &mut Settings) {
-        section(ui, "General", |ui| {
+        section(ui, "01", "General", |ui| {
             match self.autostart {
                 Some(Some(on)) => {
                     let mut v = on;
-                    if ui
-                        .checkbox(&mut v, "Start with Windows (minimised to the tray)")
-                        .changed()
+                    if crate::views::toggle(
+                        ui,
+                        &mut v,
+                        "Start with Windows (minimised to the tray)",
+                    )
+                    .changed()
                     {
                         match crate::autostart::set(v) {
                             Ok(()) => self.autostart = Some(Some(v)),
@@ -198,19 +274,22 @@ impl SettingsView {
                     }
                 }
                 _ => {
-                    ui.add_enabled(
-                        false,
-                        egui::Checkbox::new(&mut false, "Start with Windows (Windows only)"),
-                    );
+                    ui.add_enabled_ui(false, |ui| {
+                        crate::views::toggle(ui, &mut false, "Start with Windows (Windows only)")
+                    });
                 }
             }
             ui.horizontal(|ui| {
-                ui.label("Bandwidth speed units");
-                ui.radio_value(&mut d.speed_units, SpeedUnits::Bytes, "Bytes per second");
-                ui.radio_value(&mut d.speed_units, SpeedUnits::Bits, "Bits per second");
+                row_label(ui, "Bandwidth speed units");
+                choice(
+                    ui,
+                    &mut d.speed_units,
+                    &[(SpeedUnits::Bytes, "Bytes/s"), (SpeedUnits::Bits, "Bits/s")],
+                );
             });
-            ui.checkbox(&mut d.resolve_hostnames, "Look up DNS names for hosts");
-            ui.checkbox(
+            crate::views::toggle(ui, &mut d.resolve_hostnames, "Look up DNS names for hosts");
+            crate::views::toggle(
+                ui,
                 &mut d.show_ports,
                 "Show connected ports on the Firewall tab",
             );
@@ -218,10 +297,11 @@ impl SettingsView {
     }
 
     fn graph(&mut self, ui: &mut egui::Ui, d: &mut Settings) {
-        section(ui, "Graph", |ui| {
+        section(ui, "02", "Graph", |ui| {
             ui.horizontal(|ui| {
-                ui.label("Open the graph at");
+                row_label(ui, "Open the graph at");
                 egui::ComboBox::from_id_salt("graph-scale")
+                    .width(140.0)
                     .selected_text(scale_label(d.graph_scale))
                     .show_ui(ui, |ui| {
                         for s in [
@@ -235,18 +315,19 @@ impl SettingsView {
                         }
                     });
             });
-            ui.checkbox(&mut d.graph_auto_scale, "Auto-Scale the graph");
+            crate::views::toggle(ui, &mut d.graph_auto_scale, "Auto-Scale the graph");
         });
     }
 
     fn notifications(&mut self, ui: &mut egui::Ui, be: &Backend, d: &mut Settings) {
-        section(ui, "Notifications", |ui| {
-            ui.checkbox(
+        section(ui, "03", "Notifications", |ui| {
+            crate::views::toggle(
+                ui,
                 &mut d.notifications,
                 "Show alert popups (tray notifications)",
             );
             ui.horizontal(|ui| {
-                ui.label("Popups disappear after");
+                row_label(ui, "Popups disappear after");
                 ui.add(
                     egui::DragValue::new(&mut d.popup_seconds)
                         .range(0..=120)
@@ -264,43 +345,40 @@ impl SettingsView {
                 .and_then(|b| b.snooze_until)
                 .filter(|u| *u > now_s());
             ui.horizontal_wrapped(|ui| {
-                ui.label("Snooze alerts:");
+                row_label(ui, "Snooze alerts for");
                 for (label, secs) in SNOOZE_CHOICES {
-                    if ui.small_button(label).clicked() {
+                    if ui.button(label).clicked() {
                         be.send(Request::SetSnooze {
                             until: Some(now_s() + secs),
                         });
                     }
                 }
                 if ui
-                    .add_enabled(snooze.is_some(), egui::Button::new("Off").small())
+                    .add_enabled(snooze.is_some(), egui::Button::new("Off"))
                     .clicked()
                 {
                     be.send(Request::SetSnooze { until: None });
                 }
             });
             if let Some(u) = snooze {
-                ui.label(
-                    RichText::new(format!("Snoozed until {}", theme::date_time(u)))
-                        .color(theme::WARN),
+                crate::views::badge(
+                    ui,
+                    &format!("Snoozed until {}", theme::date_time(u)),
+                    crate::views::Tone::Warn,
                 );
             }
         });
     }
 
     fn alerts(&mut self, ui: &mut egui::Ui, d: &mut Settings) {
-        section(ui, "Alerts", |ui| {
-            ui.label(
-                RichText::new("Notify me about")
-                    .small()
-                    .color(theme::TEXT_DIM),
-            );
+        section(ui, "04", "Alerts", |ui| {
+            ui.label(theme::label("Notify me about"));
             egui::Grid::new("alert-kinds")
                 .num_columns(2)
                 .show(ui, |ui| {
                     for (i, k) in AlertKind::ALL.iter().enumerate() {
                         let mut on = d.alerts.enabled(*k);
-                        if ui.checkbox(&mut on, k.label()).changed() {
+                        if crate::views::toggle(ui, &mut on, k.label()).changed() {
                             d.alerts.set(*k, on);
                         }
                         if i % 2 == 1 {
@@ -309,7 +387,7 @@ impl SettingsView {
                     }
                 });
             ui.horizontal(|ui| {
-                ui.label("Connectivity must be stable for");
+                row_label(ui, "Connectivity must be stable for");
                 ui.add(
                     egui::DragValue::new(&mut d.connectivity_debounce_s)
                         .range(0..=120)
@@ -320,9 +398,10 @@ impl SettingsView {
     }
 
     fn data_plan(&mut self, ui: &mut egui::Ui, d: &mut Settings) {
-        section(ui, "Data plan", |ui| {
+        section(ui, "05", "Data plan", |ui| {
             let p = &mut d.data_plan;
-            ui.checkbox(
+            crate::views::toggle(
+                ui,
                 &mut p.enabled,
                 "Warn me at 75 % and 100 % of a traffic limit",
             );
@@ -331,21 +410,25 @@ impl SettingsView {
                     .num_columns(2)
                     .spacing(Vec2::new(12.0, 6.0))
                     .show(ui, |ui| {
-                        ui.label("Time period");
-                        ui.horizontal(|ui| {
-                            ui.radio_value(&mut p.period, PlanPeriod::Day, "Day");
-                            ui.radio_value(&mut p.period, PlanPeriod::Week, "Week");
-                            ui.radio_value(&mut p.period, PlanPeriod::Month, "Month");
-                        });
+                        row_label(ui, "Time period");
+                        choice(
+                            ui,
+                            &mut p.period,
+                            &[
+                                (PlanPeriod::Day, "Day"),
+                                (PlanPeriod::Week, "Week"),
+                                (PlanPeriod::Month, "Month"),
+                            ],
+                        );
                         ui.end_row();
                         match p.period {
                             PlanPeriod::Month => {
-                                ui.label("Starts on day");
+                                row_label(ui, "Starts on day");
                                 ui.add(egui::DragValue::new(&mut p.start_day).range(1..=31));
                                 ui.end_row();
                             }
                             PlanPeriod::Week => {
-                                ui.label("Starts on");
+                                row_label(ui, "Starts on");
                                 let days = [
                                     "Monday",
                                     "Tuesday",
@@ -367,7 +450,7 @@ impl SettingsView {
                             }
                             PlanPeriod::Day => {}
                         }
-                        ui.label("Traffic amount");
+                        row_label(ui, "Traffic amount");
                         ui.horizontal(|ui| {
                             let (unit_name, unit) = if p.limit_bytes >= UNITS[2].1 {
                                 UNITS[2]
@@ -400,44 +483,48 @@ impl SettingsView {
                                 });
                         });
                         ui.end_row();
-                        ui.label("Traffic type");
-                        ui.horizontal(|ui| {
-                            ui.radio_value(&mut p.direction, DirFilter::In, "In");
-                            ui.radio_value(&mut p.direction, DirFilter::Out, "Out");
-                            ui.radio_value(&mut p.direction, DirFilter::Both, "In & Out");
-                        });
+                        row_label(ui, "Traffic type");
+                        choice(
+                            ui,
+                            &mut p.direction,
+                            &[
+                                (DirFilter::In, "In"),
+                                (DirFilter::Out, "Out"),
+                                (DirFilter::Both, "In & Out"),
+                            ],
+                        );
                         ui.end_row();
                     });
-                ui.checkbox(&mut p.exclude_lan, "Exclude local network traffic");
+                crate::views::toggle(ui, &mut p.exclude_lan, "Exclude local network traffic");
             });
         });
     }
 
     fn history(&mut self, ui: &mut egui::Ui, d: &mut Settings) {
-        section(ui, "History", |ui| {
+        section(ui, "06", "History", |ui| {
             let r = &mut d.retention;
             egui::Grid::new("retention")
                 .num_columns(2)
                 .spacing(Vec2::new(12.0, 6.0))
                 .show(ui, |ui| {
-                    ui.label("Keep per-minute detail");
+                    row_label(ui, "Keep per-minute detail");
                     ui.add(
                         egui::DragValue::new(&mut r.minute_days)
                             .range(1..=90)
                             .suffix(" days"),
                     );
                     ui.end_row();
-                    ui.label("Keep hourly history");
+                    row_label(ui, "Keep hourly history");
                     ui.add(
                         egui::DragValue::new(&mut r.hour_days)
                             .range(1..=3650)
                             .suffix(" days"),
                     );
                     ui.end_row();
-                    ui.label("Keep daily history");
+                    row_label(ui, "Keep daily history");
                     ui.horizontal(|ui| {
                         let mut forever = r.day_days.is_none();
-                        if ui.checkbox(&mut forever, "forever").changed() {
+                        if crate::views::toggle(ui, &mut forever, "Forever").changed() {
                             r.day_days = if forever { None } else { Some(3650) };
                         }
                         if let Some(days) = r.day_days.as_mut() {
@@ -445,7 +532,7 @@ impl SettingsView {
                         }
                     });
                     ui.end_row();
-                    ui.label("Keep alerts");
+                    row_label(ui, "Keep alerts");
                     ui.add(
                         egui::DragValue::new(&mut r.alert_days)
                             .range(1..=3650)
@@ -453,12 +540,25 @@ impl SettingsView {
                     );
                     ui.end_row();
                 });
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label("Clear history:");
-                if ui.button("Keep last day").clicked() {
+                row_label(ui, "Clear history");
+                if ui
+                    .add(crate::views::tone_button(
+                        "Keep last day",
+                        crate::views::Tone::Danger,
+                    ))
+                    .clicked()
+                {
                     self.confirm_clear = Some((now_s() - 86_400, "older than one day"));
                 }
-                if ui.button("Keep last week").clicked() {
+                if ui
+                    .add(crate::views::tone_button(
+                        "Keep last week",
+                        crate::views::Tone::Danger,
+                    ))
+                    .clicked()
+                {
                     self.confirm_clear = Some((now_s() - 7 * 86_400, "older than one week"));
                 }
             });
@@ -466,23 +566,32 @@ impl SettingsView {
     }
 
     fn essentials(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Firewall essentials", |ui| {
-            ui.label(
-                RichText::new(
-                    "Always allowed in Ask to Connect and Block All (DNS, DHCP and network detection run in svchost).",
+        section(ui, "07", "Firewall essentials", |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Always allowed in Ask to Connect and Block All (DNS, DHCP and network detection run in svchost).",
+                    )
+                    .color(theme::TEXT_SOFT),
                 )
-                .small()
-                .color(theme::TEXT_DIM),
+                .wrap(),
             );
             let mut remove = None;
             for (i, e) in self.essentials.iter().enumerate() {
                 ui.horizontal(|ui| {
                     theme::app_chip(ui, e, 18.0);
-                    ui.label(e);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Remove").clicked() {
+                        if ui.button("Remove").clicked() {
                             remove = Some(i);
                         }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(e).font(theme::mono(12.0)))
+                                    .truncate()
+                                    .show_tooltip_when_elided(false),
+                            )
+                            .on_hover_text(e);
+                        });
                     });
                 });
             }
@@ -508,6 +617,66 @@ impl SettingsView {
                 }
             });
         });
+    }
+
+    /// 08 About: the mark, "Kraxwire by KruxSYS", version and build line, renderer, rights.
+    fn about(&mut self, ui: &mut egui::Ui, can_change: bool) {
+        crate::views::card_featured(ui, |ui| {
+            ui.set_width(ui.available_width());
+            crate::views::section_title(ui, "08", "About");
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                theme::logo(ui, 56.0);
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("KRAXWIRE")
+                            .font(theme::semibold(20.0))
+                            .extra_letter_spacing(1.5),
+                    );
+                    let mut job = egui::text::LayoutJob::default();
+                    let f = |c| egui::TextFormat {
+                        font_id: theme::mono(12.5),
+                        color: c,
+                        ..Default::default()
+                    };
+                    job.append("by Krux", 0.0, f(theme::TEXT_DIM));
+                    job.append("SYS", 0.0, f(theme::ACCENT));
+                    ui.label(job);
+                    ui.label(
+                        RichText::new("Network monitor and firewall for Windows")
+                            .color(theme::TEXT_SOFT),
+                    );
+                });
+            });
+            ui.add_space(6.0);
+            let row = theme::kv_row;
+            row(ui, "Version", theme::VERSION, false);
+            row(ui, "Build", theme::BUILD_DATE, false);
+            row(ui, "Revision", theme::GIT_REV, true);
+            row(ui, "Renderer", &self.renderer, false);
+            row(
+                ui,
+                "Rights",
+                if can_change {
+                    "Administrator (changes allowed)"
+                } else {
+                    "Read-only (no administrator rights)"
+                },
+                false,
+            );
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [86.0, 16.0],
+                    egui::Label::new(theme::label("Web").size(10.5)),
+                );
+                ui.hyperlink_to(
+                    RichText::new("kruxsys.com").font(theme::mono(12.0)),
+                    "https://kruxsys.com/",
+                );
+            });
+        });
+        ui.add_space(12.0);
     }
 
     fn dialogs(&mut self, ui: &mut egui::Ui, be: &Backend) {
