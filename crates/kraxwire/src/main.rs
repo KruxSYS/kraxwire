@@ -3,7 +3,7 @@
 //!
 //! `kraxwire.exe [--demo] [--minimized] [--renderer glow|wgpu]
 //! [--tab graph|usage|firewall|alerts|settings] [--size WxH]`
-//! (renderer default glow; env KRAXWIRE_RENDERER). On Windows the window closes to the tray.
+//! (renderer default wgpu on Windows, glow elsewhere; env KRAXWIRE_RENDERER). On Windows the window closes to the tray.
 //! Demo-only options: `--read-only` (behave like a non-elevated View connection) and
 //! `--snoozed` (start with alerts snoozed). `KRAXWIRE_DEBUG_TRAY=1` logs tray events to
 //! `%TEMP%\kraxwire-tray.log`.
@@ -625,20 +625,31 @@ impl eframe::App for KraxApp {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Placement {
+    size: [f32; 2],
+    pos: Option<[f32; 2]>,
+}
+
 fn run(
     demo: bool,
     renderer: eframe::Renderer,
     tab: Tab,
-    size: [f32; 2],
+    place: Placement,
     start_hidden: bool,
 ) -> eframe::Result {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(if demo { "Kraxwire (demo)" } else { "Kraxwire" })
+        .with_icon(icons::window_icon())
+        .with_inner_size(place.size)
+        .with_min_inner_size(MIN_SIZE);
+    if let Some(p) = place.pos {
+        viewport = viewport.with_position(p);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(if demo { "Kraxwire (demo)" } else { "Kraxwire" })
-            .with_icon(icons::window_icon())
-            .with_inner_size(size)
-            .with_min_inner_size([900.0, 560.0]),
+        viewport,
         renderer,
+        centered: place.pos.is_none(),
         ..Default::default()
     };
     let name = format!("{renderer:?}").to_lowercase();
@@ -647,6 +658,44 @@ fn run(
         options,
         Box::new(move |cc| Ok(Box::new(KraxApp::new(cc, demo, &name, tab, start_hidden)))),
     )
+}
+
+const DEFAULT_SIZE: [f32; 2] = [1280.0, 800.0];
+const MIN_SIZE: [f32; 2] = [900.0, 560.0];
+/// Title bar and borders around the inner size (Windows 11 at 100 %), in points.
+const FRAME: [f32; 2] = [16.0, 40.0];
+
+/// The first window placement: the default inner size, shrunk so the whole window (frame
+/// included) fits the work area `[left, top, width, height]` but never below the minimum,
+/// and the outer position that centres it there. Without a work area: the default size and
+/// no position (eframe centres it on the monitor).
+fn fit_window(
+    default: [f32; 2],
+    min: [f32; 2],
+    work: Option<[f32; 4]>,
+) -> ([f32; 2], Option<[f32; 2]>) {
+    let Some([left, top, w, h]) = work else {
+        return (default, None);
+    };
+    let size = [
+        default[0].min(w - FRAME[0]).max(min[0]),
+        default[1].min(h - FRAME[1]).max(min[1]),
+    ];
+    let pos = [
+        (left + (w - size[0] - FRAME[0]) / 2.0).max(left),
+        (top + (h - size[1] - FRAME[1]) / 2.0).max(top),
+    ];
+    (size, Some(pos))
+}
+
+#[cfg(windows)]
+fn work_area() -> Option<[f32; 4]> {
+    kraxwire_win::display::work_area()
+}
+
+#[cfg(not(windows))]
+fn work_area() -> Option<[f32; 4]> {
+    None
 }
 
 fn arg_value(args: &[String], name: &str) -> Option<String> {
@@ -666,20 +715,26 @@ fn main() {
         _ => Tab::Graph,
     };
     let start_hidden = args.iter().any(|a| a == "--minimized");
-    let size = arg_value(&args, "--size")
-        .and_then(|s| {
-            let (w, h) = s.split_once('x')?;
-            Some([w.parse().ok()?, h.parse().ok()?])
-        })
-        .unwrap_or([1280.0, 800.0]);
-    // Default renderer: glow (OpenGL), the safer choice on VMs without a proper GPU.
-    // `--renderer wgpu` or KRAXWIRE_RENDERER=wgpu selects wgpu. Either falls back to the other.
+    let (size, pos) = match arg_value(&args, "--size").and_then(|s| {
+        let (w, h) = s.split_once('x')?;
+        Some([w.parse().ok()?, h.parse().ok()?])
+    }) {
+        Some(size) => (size, None),
+        None => fit_window(DEFAULT_SIZE, MIN_SIZE, work_area()),
+    };
+    let place = Placement { size, pos };
+    // Default renderer: wgpu on Windows (Direct3D 12, with the WARP software rasteriser where
+    // there is no GPU driver; on the Windows 11 test VM glow found only GDI's OpenGL 1.1 and
+    // failed), glow elsewhere. `--renderer glow|wgpu` or KRAXWIRE_RENDERER picks one; either
+    // falls back to the other.
     let pick = arg_value(&args, "--renderer").or_else(|| std::env::var("KRAXWIRE_RENDERER").ok());
     let first = match pick.as_deref() {
         Some("wgpu") => eframe::Renderer::Wgpu,
+        Some("glow") => eframe::Renderer::Glow,
+        _ if cfg!(windows) => eframe::Renderer::Wgpu,
         _ => eframe::Renderer::Glow,
     };
-    if let Err(e) = run(demo, first, tab, size, start_hidden) {
+    if let Err(e) = run(demo, first, tab, place, start_hidden) {
         // Fall back to the other renderer when the graphics context cannot be created.
         let second = if first == eframe::Renderer::Wgpu {
             eframe::Renderer::Glow
@@ -687,9 +742,37 @@ fn main() {
             eframe::Renderer::Wgpu
         };
         eprintln!("renderer {first:?} failed ({e}); retrying with {second:?}");
-        if let Err(e) = run(demo, second, tab, size, start_hidden) {
+        if let Err(e) = run(demo, second, tab, place, start_hidden) {
             eprintln!("could not start the GUI: {e}");
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_window_fits_the_work_area() {
+        // 1280×800 screen with a 48 px taskbar at the bottom: the default would hang off it
+        let (size, pos) = fit_window(DEFAULT_SIZE, MIN_SIZE, Some([0.0, 0.0, 1280.0, 752.0]));
+        assert_eq!(size, [1264.0, 712.0]);
+        assert_eq!(pos, Some([0.0, 0.0]));
+        // large screen: the default size, centred in the work area (taskbar at the top here)
+        let (size, pos) = fit_window(DEFAULT_SIZE, MIN_SIZE, Some([0.0, 48.0, 2560.0, 1392.0]));
+        assert_eq!(size, DEFAULT_SIZE);
+        assert_eq!(
+            pos,
+            Some([(2560.0 - 1296.0) / 2.0, 48.0 + (1392.0 - 840.0) / 2.0])
+        );
+        // tiny screen: never below the minimum, pinned to the work area's corner
+        let (size, pos) = fit_window(DEFAULT_SIZE, MIN_SIZE, Some([0.0, 0.0, 800.0, 552.0]));
+        assert_eq!(size, MIN_SIZE);
+        assert_eq!(pos, Some([0.0, 0.0]));
+        assert_eq!(
+            fit_window(DEFAULT_SIZE, MIN_SIZE, None),
+            (DEFAULT_SIZE, None)
+        );
     }
 }

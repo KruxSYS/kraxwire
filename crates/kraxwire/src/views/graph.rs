@@ -236,28 +236,32 @@ impl GraphView {
         } else if resp.hovered() {
             ui.painter().rect_filled(rect, 3, theme::BG);
         }
+        // The byte count first (right-aligned), so a long name is ellipsized before it instead
+        // of being drawn underneath it.
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(rect.shrink2(Vec2::new(8.0, 3.0)))
-                .layout(Layout::left_to_right(Align::Center)),
+                .layout(Layout::right_to_left(Align::Center)),
         );
-        if let Some(k) = chip {
-            theme::app_chip(&mut child, k, 18.0);
-        }
-        child.add(
-            egui::Label::new(RichText::new(label).font(if on {
-                theme::medium(14.0)
-            } else {
-                egui::FontId::proportional(14.0)
-            }))
-            .truncate(),
+        child.label(
+            RichText::new(theme::bytes(total))
+                .font(theme::condensed(12.5))
+                .color(theme::TEXT_DIM),
         );
-        child.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
-                RichText::new(theme::bytes(total))
-                    .font(theme::condensed(12.5))
-                    .color(theme::TEXT_DIM),
-            );
+        child.add_space(6.0);
+        child.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            if let Some(k) = chip {
+                theme::app_chip(ui, k, 18.0);
+            }
+            ui.add(
+                egui::Label::new(RichText::new(label).font(if on {
+                    theme::medium(14.0)
+                } else {
+                    egui::FontId::proportional(14.0)
+                }))
+                .truncate(),
+            )
+            .on_hover_text(label);
         });
         resp.clicked()
     }

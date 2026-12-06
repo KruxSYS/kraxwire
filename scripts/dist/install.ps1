@@ -57,16 +57,19 @@ $service = Join-Path $InstallDir 'kraxwire-service.exe'
 $gui = Join-Path $InstallDir 'kraxwire.exe'
 
 # --- service -----------------------------------------------------------------------------------
+# `install` also re-points an existing service (upgrade, or installed from another folder) at this copy.
 & $service install
 if ($LASTEXITCODE -ne 0) { throw "kraxwire-service install failed ($LASTEXITCODE)" }
-# An existing service (upgrade, or installed from another folder) must run this copy.
-sc.exe config KraxwireSvc binPath= "`"$service`" --service" | Out-Null
+$path = (Get-CimInstance Win32_Service | Where-Object Name -eq 'KraxwireSvc').PathName
+if ($path -notlike "*$service*") { throw "the service runs '$path', not $service" }
 & $service start
 if ($LASTEXITCODE -ne 0) { throw "kraxwire-service start failed ($LASTEXITCODE)" }
 
 # --- GUI at logon: elevated, minimised to the tray (same task the Settings page toggles) ----------
 if (-not $NoAutostart) {
-    $user = "$env:USERDOMAIN\$env:USERNAME"
+    # The token's account name (COMPUTER\user or DOMAIN\user). $env:USERDOMAIN is "WORKGROUP"
+    # in some sessions (OpenSSH), which Register-ScheduledTask cannot map to a SID.
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $action = New-ScheduledTaskAction -Execute $gui -Argument '--minimized'
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest

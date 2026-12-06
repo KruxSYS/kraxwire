@@ -162,6 +162,67 @@ pub fn app_icon_rgba(state: TrayState, size: u32) -> Vec<u8> {
     out
 }
 
+/// Sizes in the exe's icon resource (`assets/kraxwire.ico`): the shell picks per DPI and view.
+#[cfg(test)]
+const ICO_SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
+
+/// A Windows `.ico` with the Normal icon at each size, as 32-bit BMP (DIB) images.
+/// `build.rs` embeds the committed file into kraxwire.exe; the test below keeps it current.
+#[cfg(test)]
+pub fn ico_bytes(sizes: &[u32]) -> Vec<u8> {
+    let images: Vec<Vec<u8>> = sizes
+        .iter()
+        .map(|&n| {
+            let rgba = app_icon_rgba(TrayState::Normal, n);
+            let mask_row = n.div_ceil(32) * 4;
+            let mut d = Vec::new();
+            // BITMAPINFOHEADER; the height counts the XOR image and the AND mask.
+            for v in [40u32, n, 2 * n] {
+                d.extend_from_slice(&v.to_le_bytes());
+            }
+            d.extend_from_slice(&1u16.to_le_bytes()); // planes
+            d.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
+            d.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+            d.extend_from_slice(&(n * n * 4 + mask_row * n).to_le_bytes());
+            d.extend_from_slice(&[0u8; 16]); // resolution, palette counts
+            for y in (0..n).rev() {
+                for x in 0..n {
+                    let o = ((y * n + x) * 4) as usize;
+                    d.extend_from_slice(&[rgba[o + 2], rgba[o + 1], rgba[o], rgba[o + 3]]);
+                }
+            }
+            for y in (0..n).rev() {
+                let mut row = vec![0u8; mask_row as usize];
+                for x in 0..n {
+                    if rgba[((y * n + x) * 4 + 3) as usize] == 0 {
+                        row[(x / 8) as usize] |= 0x80 >> (x % 8);
+                    }
+                }
+                d.extend_from_slice(&row);
+            }
+            d
+        })
+        .collect();
+    let mut out = Vec::new();
+    for v in [0u16, 1, sizes.len() as u16] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    let mut offset = 6 + 16 * sizes.len() as u32;
+    for (&n, img) in sizes.iter().zip(&images) {
+        let dim = if n >= 256 { 0 } else { n as u8 };
+        out.extend_from_slice(&[dim, dim, 0, 0]);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
+        out.extend_from_slice(&(img.len() as u32).to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        offset += img.len() as u32;
+    }
+    for img in images {
+        out.extend_from_slice(&img);
+    }
+    out
+}
+
 /// Window icon (taskbar / title bar).
 pub fn window_icon() -> egui::IconData {
     egui::IconData {
@@ -197,5 +258,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The exe icon resource must be the same drawing as the window and tray icons.
+    /// Regenerate with `KRAXWIRE_WRITE_ICO=1 cargo test -p kraxwire exe_icon`.
+    #[test]
+    fn exe_icon_file_matches_the_drawn_icon() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/kraxwire.ico");
+        let want = ico_bytes(&ICO_SIZES);
+        if std::env::var_os("KRAXWIRE_WRITE_ICO").is_some() {
+            std::fs::write(path, &want).unwrap();
+        }
+        let have = std::fs::read(path).expect("assets/kraxwire.ico (see the doc comment)");
+        assert!(have == want, "assets/kraxwire.ico is stale; regenerate it");
+        // header: reserved 0, type 1 (icon), one entry per size; the 256 px entry says 0
+        assert_eq!(&have[..6], &[0, 0, 1, 0, ICO_SIZES.len() as u8, 0]);
+        assert_eq!(have[6 + 16 * 7], 0);
     }
 }

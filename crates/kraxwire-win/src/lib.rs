@@ -2,6 +2,7 @@
 //! workspace still builds (and the core tests run) on Linux.
 #![cfg(windows)]
 
+pub mod display;
 pub mod etw;
 pub mod icon;
 pub mod monitors;

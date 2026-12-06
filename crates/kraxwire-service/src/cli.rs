@@ -85,14 +85,25 @@ fn install() -> anyhow::Result<()> {
         account_name: None, // LocalSystem
         account_password: None,
     };
-    let svc = match mgr.create_service(&info, ServiceAccess::CHANGE_CONFIG | ServiceAccess::START) {
-        Ok(s) => s,
-        Err(e) if os_code(&e) == Some(ERROR_SERVICE_EXISTS) => {
-            println!("{SERVICE_NAME} is already installed");
-            return Ok(());
-        }
-        Err(e) => return Err(friendly(e, "create service")),
-    };
+    let (svc, verb) =
+        match mgr.create_service(&info, ServiceAccess::CHANGE_CONFIG | ServiceAccess::START) {
+            Ok(s) => (s, "installed"),
+            Err(e) if os_code(&e) == Some(ERROR_SERVICE_EXISTS) => {
+                // Upgrade or a move to another folder: the existing service must run *this*
+                // exe, so rewrite its configuration (path, start type, account) in place.
+                let s = mgr
+                    // START too: failure actions that restart the service require it.
+                    .open_service(
+                        SERVICE_NAME,
+                        ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
+                    )
+                    .map_err(|e| friendly(e, "open service"))?;
+                s.change_config(&info)
+                    .map_err(|e| friendly(e, "update service configuration"))?;
+                (s, "updated")
+            }
+            Err(e) => return Err(friendly(e, "create service")),
+        };
     svc.set_description(DESCRIPTION)
         .map_err(|e| friendly(e, "set description"))?;
     let actions = ServiceFailureActions {
@@ -118,7 +129,7 @@ fn install() -> anyhow::Result<()> {
         .map_err(|e| friendly(e, "set failure actions"))?;
     std::fs::create_dir_all(app::data_dir()).context("create data directory")?;
     println!(
-        "installed {SERVICE_NAME} ({SERVICE_DISPLAY_NAME}) -> {} --service",
+        "{verb} {SERVICE_NAME} ({SERVICE_DISPLAY_NAME}) -> {} --service",
         exe.display()
     );
     Ok(())
