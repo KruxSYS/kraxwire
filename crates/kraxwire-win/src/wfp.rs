@@ -19,7 +19,9 @@ use std::sync::{Arc, Mutex};
 
 use crossbeam_channel::Sender;
 use kraxwire_core::model::Direction;
-use kraxwire_core::rules::{FilterKind, FilterSpec, Layer, PROVIDER_KEY, SUBLAYER_KEY};
+use kraxwire_core::rules::{
+    wfp_app_match, FilterKind, FilterSpec, Layer, WfpAppMatch, PROVIDER_KEY, SUBLAYER_KEY,
+};
 use uuid::Uuid;
 use windows::core::{GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::HANDLE;
@@ -289,14 +291,10 @@ impl Wfp {
         }
         let mut first_err = None;
         for spec in desired {
-            // "System" is a display key, not a file; kernel sockets are not subject to ALE
-            // authorization and need no filter.
-            // The same holds for any other pseudo-app ("unknown") that has no file.
-            if spec
-                .app
-                .as_deref()
-                .is_some_and(|a| !kraxwire_core::rules::is_file_key(a))
-            {
+            // System (PID 4) traffic does go through ALE authorization (SMB, NetBIOS, ...) and
+            // is matched by its literal app id "System". Other pseudo-apps without a file
+            // ("unknown") have no app id WFP could match, so their specs are skipped.
+            if wfp_app_match(spec.app.as_deref()).is_none() {
                 continue;
             }
             let id = match installed.iter().find(|(_, k)| *k == spec.key) {
@@ -351,9 +349,26 @@ impl Wfp {
         // FwpmGetAppIdFromFileName0 fails; the app id is then built from the drive's device
         // path, so a Block rule stays enforced when the file comes back.
         let mut own_units: Vec<u16>;
+        let mut own_bytes: Vec<u8>;
         let mut own_blob = FWP_BYTE_BLOB::default();
         let mut appid_from_wfp = false;
-        if let Some(app) = &spec.app {
+        let app_match = wfp_app_match(spec.app.as_deref())
+            .ok_or_else(|| format!("no WFP app id for {:?}", spec.app))?;
+        if let WfpAppMatch::Literal(bytes) = app_match {
+            // A fixed app id (System): the same bytes WFP reports in its net events.
+            own_bytes = bytes.to_vec();
+            own_blob.size = own_bytes.len() as u32;
+            own_blob.data = own_bytes.as_mut_ptr();
+            appid = &mut own_blob;
+            conditions.push(FWPM_FILTER_CONDITION0 {
+                fieldKey: FWPM_CONDITION_ALE_APP_ID,
+                matchType: FWP_MATCH_EQUAL,
+                conditionValue: FWP_CONDITION_VALUE0 {
+                    r#type: FWP_BYTE_BLOB_TYPE,
+                    Anonymous: FWP_CONDITION_VALUE0_0 { byteBlob: appid },
+                },
+            });
+        } else if let WfpAppMatch::File(app) = app_match {
             let path = wide(app);
             let rc = unsafe { FwpmGetAppIdFromFileName0(PCWSTR(path.as_ptr()), &mut appid) };
             if rc == SUCCESS {

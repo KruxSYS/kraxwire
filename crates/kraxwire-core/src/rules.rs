@@ -96,6 +96,33 @@ pub fn is_file_key(key: &str) -> bool {
         || key.starts_with(r"\\")
 }
 
+/// The app id WFP reports for System (PID 4) at the ALE layers and in net events: the UTF-16LE
+/// string "System" with its terminating NUL (seen in `netsh wfp show netevents` on the VM).
+pub const SYSTEM_APP_ID_BYTES: &[u8] =
+    &[b'S', 0, b'y', 0, b's', 0, b't', 0, b'e', 0, b'm', 0, 0, 0];
+
+/// How a filter's app condition is built in WFP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WfpAppMatch<'a> {
+    /// No app condition (catch-alls, loopback).
+    Any,
+    /// An executable: the app id comes from `FwpmGetAppIdFromFileName0` (or its NT path).
+    File(&'a str),
+    /// A fixed app-id blob (System).
+    Literal(&'static [u8]),
+}
+
+/// The WFP app condition for a filter spec's app, or `None` when it cannot be expressed (a
+/// pseudo-app without a file, such as `unknown`) and the filter is skipped.
+pub fn wfp_app_match(app: Option<&str>) -> Option<WfpAppMatch<'_>> {
+    match app {
+        None => Some(WfpAppMatch::Any),
+        Some(a) if a == SYSTEM_APP => Some(WfpAppMatch::Literal(SYSTEM_APP_ID_BYTES)),
+        Some(a) if is_file_key(a) => Some(WfpAppMatch::File(a)),
+        Some(_) => None,
+    }
+}
+
 /// Persisted firewall switch, mode and essentials list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FirewallState {
@@ -431,6 +458,19 @@ impl RulesEngine {
             .ok_or_else(|| RuleError::NoRule(app.to_string()))
     }
 
+    /// Whether a drop for `app` must never become an Ask prompt or A5 alert: System, an
+    /// essential, or Kraxwire itself (all of them are permitted by `EssentialPermit`).
+    pub fn suppress_ask(&self, app: &str) -> bool {
+        let k = app_key(app);
+        k == SYSTEM_APP || self.state.essentials.contains(&k) || self.self_paths.contains(&k)
+    }
+
+    /// Remove stale rules for System (created by answering a System prompt before 1.1.1).
+    /// Returns the removed rules; every other rule is left alone.
+    pub fn purge_system_rules(&mut self) -> Vec<Rule> {
+        self.rules.remove(SYSTEM_APP).into_iter().collect()
+    }
+
     /// "Reset firewall rules": removes every rule (user, ask and auto_known).
     pub fn reset(&mut self) -> Vec<Rule> {
         std::mem::take(&mut self.rules).into_values().collect()
@@ -517,8 +557,14 @@ impl RulesEngine {
         for l in Layer::ALL {
             out.push(FilterSpec::new(FilterKind::LoopbackPermit, l, None));
         }
+        let system = SYSTEM_APP.to_string();
         let mut essentials: BTreeSet<&String> = self.state.essentials.iter().collect();
         essentials.extend(self.self_paths.iter());
+        // System is always allowed where a catch-all would otherwise drop it, whatever the
+        // essentials list says (it cannot be blocked, and an Ask prompt for it is meaningless).
+        if self.state.mode != FirewallMode::ClickToBlock {
+            essentials.insert(&system);
+        }
         for app in essentials {
             for l in Layer::ALL {
                 out.push(FilterSpec::new(FilterKind::EssentialPermit, l, Some(app)));
@@ -532,7 +578,12 @@ impl RulesEngine {
                 // per-app filters are paused: rules stay in the DB, no filters installed
             }
             mode => {
-                for r in self.rules.values().filter(|r| r.active(now)) {
+                // A `system` rule never becomes an app filter: System is covered by its permit.
+                for r in self
+                    .rules
+                    .values()
+                    .filter(|r| r.active(now) && r.app != SYSTEM_APP)
+                {
                     for d in [Direction::In, Direction::Out] {
                         let kind = match (r.action(d), mode) {
                             (RuleAction::Block, _) => FilterKind::AppBlock,
@@ -995,5 +1046,115 @@ mod tests {
         clock.advance(1);
         assert_eq!(e.expire().len(), 1);
         assert!(e.rule(CURL).is_some());
+    }
+
+    fn system_permits(f: &[FilterSpec]) -> Vec<Layer> {
+        f.iter()
+            .filter(|x| {
+                x.kind == FilterKind::EssentialPermit && x.app.as_deref() == Some(SYSTEM_APP)
+            })
+            .map(|x| x.layer)
+            .collect()
+    }
+
+    #[test]
+    fn system_is_always_permitted_in_ask_and_block_all() {
+        for essentials in [default_essentials(), vec![]] {
+            for mode in [FirewallMode::AskToConnect, FirewallMode::BlockAll] {
+                let state = FirewallState {
+                    enabled: true,
+                    mode,
+                    essentials: essentials.clone(),
+                };
+                let e = RulesEngine::new(FakeClock::at(1), state, vec![], vec![]);
+                let layers = system_permits(&e.desired_filters());
+                assert_eq!(layers.len(), 4, "{mode:?} essentials={essentials:?}");
+                for l in Layer::ALL {
+                    assert!(layers.contains(&l));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_system_rule_never_becomes_an_app_filter() {
+        for action in [RuleAction::Allow, RuleAction::Block] {
+            let r = Rule {
+                app: SYSTEM_APP.into(),
+                inbound: action,
+                outbound: action,
+                origin: Origin::Ask,
+                created: 1,
+                expires: None,
+                temporary: false,
+            };
+            let state = FirewallState {
+                enabled: true,
+                mode: FirewallMode::AskToConnect,
+                essentials: vec![],
+            };
+            let e = RulesEngine::new(FakeClock::at(1), state, vec![r], vec![]);
+            let f = e.desired_filters();
+            assert!(app_filters(&f)
+                .iter()
+                .all(|x| x.app.as_deref() != Some(SYSTEM_APP)));
+            assert_eq!(system_permits(&f).len(), 4);
+        }
+    }
+
+    #[test]
+    fn purge_removes_only_the_system_rule() {
+        let (mut e, _) = engine();
+        e.set_rule(CURL, RuleAction::Default, RuleAction::Block, Origin::User)
+            .unwrap();
+        e.set_rule(EDGE, RuleAction::Allow, RuleAction::Allow, Origin::User)
+            .unwrap();
+        e.rules.insert(
+            SYSTEM_APP.into(),
+            Rule {
+                app: SYSTEM_APP.into(),
+                inbound: RuleAction::Allow,
+                outbound: RuleAction::Allow,
+                origin: Origin::Ask,
+                created: 1,
+                expires: None,
+                temporary: false,
+            },
+        );
+        let removed = e.purge_system_rules();
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].app, SYSTEM_APP);
+        assert!(e.rule("System").is_none());
+        assert!(e.rule(CURL).is_some() && e.rule(EDGE).is_some());
+        assert!(e.purge_system_rules().is_empty());
+    }
+
+    #[test]
+    fn wfp_app_match_installs_system_and_skips_unknown() {
+        // The exact bytes WFP reported for PID 4 on the VM: UTF-16LE "System" + NUL.
+        let want: Vec<u8> = "System"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(SYSTEM_APP_ID_BYTES, &want[..]);
+        assert_eq!(
+            wfp_app_match(Some(SYSTEM_APP)),
+            Some(WfpAppMatch::Literal(SYSTEM_APP_ID_BYTES))
+        );
+        assert_eq!(wfp_app_match(Some("unknown")), None);
+        assert_eq!(wfp_app_match(Some(CURL)), Some(WfpAppMatch::File(CURL)));
+        assert_eq!(wfp_app_match(None), Some(WfpAppMatch::Any));
+        // Every System spec the engine emits is installable.
+        let (mut e, _) = engine();
+        e.set_mode(FirewallMode::AskToConnect, &[]);
+        for f in e.desired_filters() {
+            if f.app.as_deref() == Some(SYSTEM_APP) {
+                assert!(matches!(
+                    wfp_app_match(f.app.as_deref()),
+                    Some(WfpAppMatch::Literal(_))
+                ));
+            }
+        }
     }
 }

@@ -8,9 +8,10 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::alerts::{Alert, AlertEngine};
 use crate::clock::SharedClock;
 use crate::model::{app_key, Direction};
-use crate::rules::RuleAction;
+use crate::rules::{RuleAction, RulesEngine};
 
 /// "Ask later" silences the prompt for this long.
 pub const ASK_LATER_COOLDOWN: i64 = 600;
@@ -189,6 +190,27 @@ impl AskQueue {
         let now = self.clock.now();
         self.cooldown.retain(|_, until| *until > now);
     }
+}
+
+/// A WFP Ask drop, start to finish: the prompt (if any) and its A5 alert. Drops for System,
+/// an essential or Kraxwire itself never prompt nor alert (they are always permitted; a drop
+/// for them would only come from a filter that could not be installed).
+pub fn ask_for_drop(
+    ask: &mut AskQueue,
+    rules: &RulesEngine,
+    alerts: &AlertEngine,
+    app: &str,
+    direction: Direction,
+    remote: &str,
+    host: Option<&str>,
+) -> (Option<AskRequest>, Option<Alert>) {
+    if rules.suppress_ask(app) {
+        return (None, None);
+    }
+    let request = ask.on_drop(app, direction, remote, host);
+    // A5: one alert per deduplicated prompt (retries fold into the request).
+    let alert = request.as_ref().and_then(|r| alerts.ask_request(r));
+    (request, alert)
 }
 
 #[cfg(test)]
@@ -376,5 +398,70 @@ mod tests {
             .unwrap();
         assert_eq!(q.resolve_app(APP).len(), 2);
         assert_eq!(q.pending().len(), 1);
+    }
+
+    #[test]
+    fn essentials_system_and_self_never_prompt_or_alert() {
+        let (mut q, c) = queue();
+        let state = FirewallState {
+            enabled: true,
+            mode: FirewallMode::AskToConnect,
+            essentials: vec![r"C:\Windows\System32\svchost.exe".into()],
+        };
+        let rules = RulesEngine::new(
+            c.clone(),
+            state,
+            vec![],
+            vec![r"C:\Kraxwire\kraxwire-service.exe".into()],
+        );
+        let alerts = AlertEngine::new(c.clone(), Default::default(), 30);
+        for app in [
+            "System",
+            "system",
+            r"c:\windows\system32\svchost.exe",
+            r"C:\Kraxwire\kraxwire-service.exe",
+        ] {
+            for d in [Direction::Out, Direction::In] {
+                let (r, a) =
+                    ask_for_drop(&mut q, &rules, &alerts, app, d, "192.168.1.10:445", None);
+                assert!(r.is_none() && a.is_none(), "{app} prompted");
+            }
+        }
+        assert!(q.pending().is_empty());
+        // System prompts never come back, even with an empty essentials list.
+        let bare = RulesEngine::new(
+            c.clone(),
+            FirewallState {
+                essentials: vec![],
+                ..FirewallState::default()
+            },
+            vec![],
+            vec![],
+        );
+        let (r, a) = ask_for_drop(&mut q, &bare, &alerts, "System", Direction::In, "x", None);
+        assert!(r.is_none() && a.is_none());
+        // A normal app still prompts once, with one A5; its retries fold into the request.
+        let (r, a) = ask_for_drop(
+            &mut q,
+            &rules,
+            &alerts,
+            APP,
+            Direction::Out,
+            "1.1.1.1:443",
+            None,
+        );
+        assert!(r.is_some() && a.is_some());
+        let (r2, a2) = ask_for_drop(
+            &mut q,
+            &rules,
+            &alerts,
+            APP,
+            Direction::Out,
+            "1.1.1.1:443",
+            None,
+        );
+        assert!(r2.is_none() && a2.is_none());
+        assert_eq!(q.pending().len(), 1);
+        assert_eq!(q.pending()[0].attempts, 2);
     }
 }

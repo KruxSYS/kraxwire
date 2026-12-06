@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use kraxwire_core::aggregate::{graph_points, DirFilter, Tier, UsageGroup, UsageQuery};
 use kraxwire_core::alerts::{app_changes, needs_rehash, Alert, AlertEngine};
-use kraxwire_core::ask::AskQueue;
+use kraxwire_core::ask::{ask_for_drop, AskQueue};
 use kraxwire_core::capture::{Capture, ProcCache};
 use kraxwire_core::clock::{SharedClock, SystemClock};
 use kraxwire_core::dataplan::period_bounds;
@@ -201,7 +201,20 @@ impl App {
             *e = expand_env(e);
         }
         let rules = db.load_rules().unwrap_or_default();
-        let rules = RulesEngine::new(clock.clone(), fw_state, rules, self_paths());
+        let mut rules = RulesEngine::new(clock.clone(), fw_state, rules, self_paths());
+        // Before 1.1.1 System was prompted in Ask to connect, and answering stored a `system`
+        // rule; System is always permitted now, so such a rule is stale.
+        for r in rules.purge_system_rules() {
+            log::info!(
+                "removed stale rule for system (in {:?}, out {:?}, origin {})",
+                r.inbound,
+                r.outbound,
+                r.origin.as_str()
+            );
+            if let Err(e) = db.delete_rule(&r.app) {
+                log::warn!("deleting the stale system rule failed: {e}");
+            }
+        }
         let ask = AskQueue::new(clock.clone());
         let (meta_tx, meta_rx) = unbounded::<(String, String)>();
         let mut alerts = AlertEngine::new(
@@ -1169,15 +1182,20 @@ fn firewall_event_loop(shared: Arc<Shared>, rx: Receiver<WfpEvent>) {
                     }
                     let ip = remote_ip(&remote);
                     let host = inner.db.hostname(ip).ok().flatten();
-                    let request = inner.ask.on_drop(&app, direction, &remote, host.as_deref());
-                    // A5: one alert per deduplicated prompt (retries fold into the request).
-                    let alerts: Vec<Alert> = request
-                        .as_ref()
-                        .and_then(|r| inner.alerts.ask_request(r))
-                        .into_iter()
-                        .collect();
+                    let inner = &mut *inner;
+                    // System, essentials and Kraxwire itself never prompt (see ask_for_drop).
+                    let (request, alert) = ask_for_drop(
+                        &mut inner.ask,
+                        &inner.rules,
+                        &inner.alerts,
+                        &app,
+                        direction,
+                        &remote,
+                        host.as_deref(),
+                    );
+                    let alerts: Vec<Alert> = alert.into_iter().collect();
                     let now = shared.clock.now();
-                    let events = store_alerts(&mut inner, alerts, now);
+                    let events = store_alerts(inner, alerts, now);
                     (request, events)
                 };
                 if let Some(request) = request {
