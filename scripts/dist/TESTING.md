@@ -428,6 +428,19 @@ A11: sign in to this PC over Remote Desktop from another machine, sign out, then
 `kraxctl alerts --type rdp --limit 3`. A10: plug a USB network adapter in and out, then run
 `kraxctl alerts --type devices --limit 4`.
 
+### A10 and A11: implemented and unit-tested, not verifiable in the development environment
+
+- **A10 (Device list monitor, adapter added/removed)** is implemented (the service diffs the physical,
+  non-filter interfaces of `GetIfTable2`) and covered by the unit test `a10_adapter_added_and_removed`.
+  It could not be verified on the developer VM: the VM's only NIC is a virtual VirtIO adapter whose
+  hardware cannot be hot-plugged from inside the guest, and disabling it does not count as a removal
+  (Windows keeps a disabled adapter in the interface table; checked in M12 step 13). Verifying it needs
+  a USB network adapter plugged in and out, or a NIC hot-added by the hypervisor.
+- **A11 (RDP detection)** is implemented (WTS session enumeration and notifications) and covered by the
+  unit test `a11_rdp_login_and_logout`. It could not be verified because it needs a Remote Desktop
+  login from a second machine; the development environment reaches the VM only over SSH and its
+  console, and has no RDP client host on the VM's network.
+
 **Pass**:
 - A7: one "DNS server settings changed" for the change and one for the revert.
 - A8: "Proxy settings changed" for `WinHTTP: proxy 10.255.255.1:3128` and for its removal.
