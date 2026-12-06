@@ -42,6 +42,29 @@ for b in "${BINS[@]}"; do
     done
 done
 
+# Embedded application manifests must be well-formed XML: Windows refuses to start an exe with a
+# broken one ("side-by-side configuration is incorrect"), and Wine does not check it.
+python3 - "${BINS[@]/#/dist/}" <<'PY' || status=1
+import sys, xml.dom.minidom
+import pefile
+for name in sys.argv[1:]:
+    pe = pefile.PE(name + ".exe", fast_load=False)
+    found = False
+    for typ in getattr(pe, "DIRECTORY_ENTRY_RESOURCE", None).entries if hasattr(pe, "DIRECTORY_ENTRY_RESOURCE") else []:
+        if typ.id != 24:
+            continue
+        for res in typ.directory.entries:
+            for lang in res.directory.entries:
+                data = pe.get_data(lang.data.struct.OffsetToData, lang.data.struct.Size)
+                found = True
+                try:
+                    xml.dom.minidom.parseString(data)
+                except Exception as e:
+                    print(f"   !! {name}.exe: embedded manifest is not well-formed XML: {e}")
+                    sys.exit(1)
+    print(f"== {name}.exe manifest: {'well-formed' if found else 'none'}")
+PY
+
 (cd dist && sha256sum -- *.exe README.md TESTING.md > SHA256SUMS)
 ls -la dist/
 cat dist/SHA256SUMS

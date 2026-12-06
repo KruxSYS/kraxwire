@@ -230,6 +230,32 @@ Function UnmoveAll
   !insertmacro UnmoveFile "README.md"
 FunctionEnd
 
+; $R6 = 1 once the service is STOPPED (or not installed); polls sc query for up to 90 s.
+Function WaitServiceStopped
+  StrCpy $R6 0
+  StrCpy $R9 0
+  ${Do}
+    nsExec::ExecToStack `"$SYSDIR\sc.exe" query ${SVC}`
+    Pop $0
+    Pop $1
+    ${If} $0 == 1060
+      StrCpy $R6 1
+      ${Break}
+    ${EndIf}
+    ${StrLoc} $2 $1 "STOPPED" ">"
+    ${If} $2 != ""
+      StrCpy $R6 1
+      ${Break}
+    ${EndIf}
+    IntOp $R9 $R9 + 1
+    ${If} $R9 > 90
+      ${Break}
+    ${EndIf}
+    Sleep 1000
+  ${Loop}
+  ${LOG} "Service state after stop: stopped=$R6 (waited $R9 s)."
+FunctionEnd
+
 ; Start the old service and GUI again after a refusal (the old files are untouched).
 Function RestartOld
   ${If} ${FileExists} "$INSTDIR\kraxwire-service.exe"
@@ -307,6 +333,19 @@ Section "Kraxwire (service and app)" SecMain
     ${RUN} `"$INSTDIR\kraxwire-service.exe" stop`
   ${Else}
     ${RUN} `"$SYSDIR\sc.exe" stop ${SVC}`
+  ${EndIf}
+  ; kraxwire-service stop gives up after 20 s, but a busy service can take longer (seen: ~40 s on
+  ; the 1.0.1 -> 1.1.0 VM upgrade): wait for STOPPED before touching any file.
+  Call WaitServiceStopped
+  ${If} $R6 != 1
+    ${LOG} "The service ${SVC} did not stop within 90 s; nothing was changed."
+    Call RestartOld
+    Call SaveLog
+    ${IfNot} ${Silent}
+      MessageBox MB_ICONSTOP "The Kraxwire service did not stop, so Kraxwire ${VERSION} could not be installed. Nothing was changed. Restart Windows and run the setup again."
+    ${EndIf}
+    SetErrorLevel 3
+    Quit
   ${EndIf}
   ; The service process ends a moment after it reports Stopped.
   Sleep 1500
@@ -509,10 +548,20 @@ Function .onInit
   ${EndIf}
 
   ${GetParameters} $R0
-  ClearErrors
-  ${GetOptions} $R0 "/SITE=" $SiteArg
-  ${If} ${Errors}
-    StrCpy $SiteArg ""
+  ; /SITE=<url>: GetOptions splits at "/", so the URL's "//" would end the value; take everything
+  ; up to the next space by hand (quotes allowed).
+  StrCpy $SiteArg ""
+  ${StrLoc} $0 $R0 "/SITE=" ">"
+  ${If} $0 != ""
+    IntOp $0 $0 + 6
+    StrCpy $1 $R0 "" $0
+    StrCpy $2 $1 1
+    ${If} $2 == '"'
+      StrCpy $1 $1 "" 1
+      ${WordFind} $1 '"' "+1" $SiteArg
+    ${Else}
+      ${WordFind} $1 " " "+1" $SiteArg
+    ${EndIf}
   ${EndIf}
 
   ; --- an existing installation: Apps & features entry, else the service's ImagePath (1.0.x,

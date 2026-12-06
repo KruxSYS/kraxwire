@@ -1,7 +1,4 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<!-- asInvoker: "kraxwire-update.exe --check" runs without a UAC prompt; an update refuses to run
-     un-elevated (the daily task runs it as SYSTEM). The explicit level also keeps Windows'
-     installer-detection heuristics (names with "update") from asking for elevation. -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity type="win32" name="KruxSYS.Kraxwire.Update" version="1.0.0.0" processorArchitecture="amd64"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">

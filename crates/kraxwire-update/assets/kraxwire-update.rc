@@ -1,6 +1,11 @@
 // Windows resources for kraxwire-update.exe, compiled by build.rs with MinGW windres.
 // The icon is the app's (crates/kraxwire/assets/kraxwire.ico, from scripts/brand/make-icons.sh).
 1 ICON "../../kraxwire/assets/kraxwire.ico"
+// The application manifest: asInvoker ("--check" runs without a UAC prompt; an update refuses to
+// run un-elevated, the daily task runs it as SYSTEM), which also keeps Windows' installer-detection
+// heuristics (names with "update") from asking for elevation. No XML comments in it: a double
+// hyphen inside one makes the manifest invalid and Windows refuses to start the exe (side-by-side
+// configuration error), which Wine does not check.
 1 24 "kraxwire-update.manifest"
 
 1 VERSIONINFO
