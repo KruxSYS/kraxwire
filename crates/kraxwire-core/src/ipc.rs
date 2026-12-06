@@ -151,6 +151,11 @@ pub enum Request {
     SetEssentials {
         paths: Vec<String>,
     },
+    /// 1.2.0 "Delete from the firewall": remove the app's rules and WFP filters and hide it
+    /// from the app list until it connects again (usage history stays). Admin only.
+    DeleteApp {
+        app: String,
+    },
 }
 
 impl Request {
@@ -191,7 +196,8 @@ impl Request {
             | ClearHistory { .. }
             | SetSnooze { .. }
             | SetIncognito { .. }
-            | SetEssentials { .. } => true,
+            | SetEssentials { .. }
+            | DeleteApp { .. } => true,
         }
     }
 }
@@ -721,6 +727,9 @@ mod tests {
             SetEssentials {
                 paths: vec!["c:\\windows\\system32\\svchost.exe".into()],
             },
+            DeleteApp {
+                app: "c:\\curl.exe".into(),
+            },
         ]
     }
 
@@ -1013,7 +1022,7 @@ mod tests {
             .into_iter()
             .filter(|r| r.is_mutating())
             .collect();
-        assert_eq!(muts.len(), 12);
+        assert_eq!(muts.len(), 13, "DeleteApp (1.2.0) is admin-only too");
         assert!(!Request::MarkAlerts {
             sel: AlertSel::All,
             read: true

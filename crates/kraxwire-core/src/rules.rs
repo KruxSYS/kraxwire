@@ -28,6 +28,16 @@ pub enum FirewallMode {
     BlockAll,
 }
 
+impl FirewallMode {
+    /// Every mode in the order the GUI lists them (firewall view, tray, settings): Ask to
+    /// connect first, it is the default since 1.2.0.
+    pub const ORDER: [FirewallMode; 3] = [
+        FirewallMode::AskToConnect,
+        FirewallMode::ClickToBlock,
+        FirewallMode::BlockAll,
+    ];
+}
+
 /// Rule action for one direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RuleAction {
@@ -145,7 +155,9 @@ impl Default for FirewallState {
     fn default() -> Self {
         FirewallState {
             enabled: true,
-            mode: FirewallMode::ClickToBlock,
+            // 1.2.0: new installs start in Ask to connect. An existing DB keeps its stored mode
+            // (and one without a stored state keeps Click to block: see `Db::migrate`).
+            mode: FirewallMode::AskToConnect,
             essentials: default_essentials(),
         }
     }
@@ -190,6 +202,9 @@ pub enum FilterAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum FilterKind {
     LoopbackPermit,
+    /// "Allow all local connections": remote address in [`crate::netclass::LOCAL_V4`] /
+    /// [`crate::netclass::LOCAL_V6`].
+    LocalPermit,
     EssentialPermit,
     BlockAllCatchAll,
     AppBlock,
@@ -201,7 +216,7 @@ impl FilterKind {
     /// Weight inside the Kraxwire sublayer (plan.md §4).
     pub fn weight(self) -> u8 {
         match self {
-            FilterKind::LoopbackPermit => 15,
+            FilterKind::LoopbackPermit | FilterKind::LocalPermit => 15,
             FilterKind::EssentialPermit => 14,
             FilterKind::BlockAllCatchAll => 13,
             FilterKind::AppBlock => 10,
@@ -211,9 +226,10 @@ impl FilterKind {
     }
     pub fn action(self) -> FilterAction {
         match self {
-            FilterKind::LoopbackPermit | FilterKind::EssentialPermit | FilterKind::AppPermit => {
-                FilterAction::Permit
-            }
+            FilterKind::LoopbackPermit
+            | FilterKind::LocalPermit
+            | FilterKind::EssentialPermit
+            | FilterKind::AppPermit => FilterAction::Permit,
             FilterKind::BlockAllCatchAll | FilterKind::AppBlock | FilterKind::AskCatchAll => {
                 FilterAction::Block
             }
@@ -300,6 +316,8 @@ pub struct RulesEngine {
     self_paths: Vec<String>,
     /// Apps with a temporary answer that were seen running since the answer.
     temp_seen: BTreeSet<String>,
+    /// Settings → "Allow all local connections" (not part of the stored firewall state).
+    allow_local: bool,
 }
 
 /// A temporary Ask answer whose app is not running ends after this long even if the app was
@@ -321,6 +339,7 @@ impl RulesEngine {
             rules,
             self_paths,
             temp_seen: BTreeSet::new(),
+            allow_local: false,
         };
         e.state.essentials = e.state.essentials.iter().map(|p| app_key(p)).collect();
         e
@@ -354,6 +373,15 @@ impl RulesEngine {
 
     pub fn set_enabled(&mut self, on: bool) {
         self.state.enabled = on;
+    }
+
+    /// "Allow all local connections": permit filters for local remotes above every block.
+    pub fn set_allow_local(&mut self, on: bool) {
+        self.allow_local = on;
+    }
+
+    pub fn allow_local(&self) -> bool {
+        self.allow_local
     }
 
     pub fn set_essentials(&mut self, paths: &[String]) {
@@ -458,11 +486,26 @@ impl RulesEngine {
             .ok_or_else(|| RuleError::NoRule(app.to_string()))
     }
 
+    /// "Delete from the firewall": forget every rule of `app` (its WFP filters go with the next
+    /// reconcile). Usage history is kept; if the app connects again it is a new app (and Ask
+    /// to connect prompts for it again). Returns the removed rule, if there was one.
+    pub fn delete_app(&mut self, app: &str) -> Option<Rule> {
+        let k = app_key(app);
+        self.temp_seen.remove(&k);
+        self.rules.remove(&k)
+    }
+
     /// Whether a drop for `app` must never become an Ask prompt or A5 alert: System, an
     /// essential, or Kraxwire itself (all of them are permitted by `EssentialPermit`).
     pub fn suppress_ask(&self, app: &str) -> bool {
         let k = app_key(app);
         k == SYSTEM_APP || self.state.essentials.contains(&k) || self.self_paths.contains(&k)
+    }
+
+    /// [`Self::suppress_ask`], plus drops to a local remote (`ip:port`) while "Allow all local
+    /// connections" is on (those are permitted by `LocalPermit`).
+    pub fn suppress_ask_for(&self, app: &str, remote: &str) -> bool {
+        self.suppress_ask(app) || (self.allow_local && crate::netclass::is_local_str(remote))
     }
 
     /// Remove stale rules for System (created by answering a System prompt before 1.1.1).
@@ -556,6 +599,9 @@ impl RulesEngine {
         }
         for l in Layer::ALL {
             out.push(FilterSpec::new(FilterKind::LoopbackPermit, l, None));
+            if self.allow_local {
+                out.push(FilterSpec::new(FilterKind::LocalPermit, l, None));
+            }
         }
         let system = SYSTEM_APP.to_string();
         let mut essentials: BTreeSet<&String> = self.state.essentials.iter().collect();
@@ -626,12 +672,114 @@ mod tests {
         (
             RulesEngine::new(
                 clock.clone(),
-                FirewallState::default(),
+                // The plan-table tests start from Click to block (the default before 1.2.0).
+                FirewallState {
+                    mode: FirewallMode::ClickToBlock,
+                    ..FirewallState::default()
+                },
                 vec![],
                 vec![SVC.into()],
             ),
             clock,
         )
+    }
+
+    #[test]
+    fn v120_ask_to_connect_is_the_default_and_listed_first() {
+        assert_eq!(FirewallState::default().mode, FirewallMode::AskToConnect);
+        assert!(FirewallState::default().enabled);
+        assert_eq!(
+            FirewallMode::ORDER,
+            [
+                FirewallMode::AskToConnect,
+                FirewallMode::ClickToBlock,
+                FirewallMode::BlockAll
+            ]
+        );
+    }
+
+    #[test]
+    fn v120_delete_app_removes_its_rules_and_filters() {
+        let (mut e, _) = engine();
+        for mode in FirewallMode::ORDER {
+            e.set_mode(mode, &[]);
+            e.set_rule(CURL, RuleAction::Block, RuleAction::Allow, Origin::User)
+                .unwrap();
+            e.set_rule(EDGE, RuleAction::Allow, RuleAction::Allow, Origin::User)
+                .unwrap();
+            let before = e.desired_filters();
+            if mode != FirewallMode::BlockAll {
+                assert!(before
+                    .iter()
+                    .any(|f| f.app.as_deref() == Some(&app_key(CURL))));
+            }
+            let gone = e.delete_app(&CURL.to_uppercase()).expect("had a rule");
+            assert_eq!(gone.app, app_key(CURL));
+            assert!(e.rule(CURL).is_none());
+            let after = e.desired_filters();
+            assert!(
+                after
+                    .iter()
+                    .all(|f| f.app.as_deref() != Some(&app_key(CURL))),
+                "{mode:?}: no filter for the deleted app"
+            );
+            assert!(e.rule(EDGE).is_some(), "other apps keep their rules");
+            assert!(e.delete_app(CURL).is_none(), "second delete: nothing left");
+            e.delete_app(EDGE);
+        }
+    }
+
+    #[test]
+    fn v120_allow_local_adds_top_weight_permits_in_every_mode() {
+        let (mut e, _) = engine();
+        e.set_rule(CURL, RuleAction::Block, RuleAction::Block, Origin::User)
+            .unwrap();
+        for mode in FirewallMode::ORDER {
+            e.set_mode(mode, &[]);
+            e.set_allow_local(false);
+            let off = e.desired_filters();
+            assert_eq!(kinds(&off).get(&FilterKind::LocalPermit), None, "{mode:?}");
+            e.set_allow_local(true);
+            let on = e.desired_filters();
+            let local: Vec<&FilterSpec> = on
+                .iter()
+                .filter(|f| f.kind == FilterKind::LocalPermit)
+                .collect();
+            assert_eq!(local.len(), 4, "{mode:?}: one per layer");
+            assert!(local
+                .iter()
+                .all(|f| f.app.is_none() && f.action == FilterAction::Permit && f.weight == 15));
+            // Above every block Kraxwire installs: per-app blocks and both catch-alls.
+            let max_block = on
+                .iter()
+                .filter(|f| f.action == FilterAction::Block)
+                .map(|f| f.weight)
+                .max()
+                .unwrap_or(0);
+            assert!(15 > max_block, "{mode:?}");
+            // Nothing else changes.
+            let rest: Vec<FilterSpec> = on
+                .into_iter()
+                .filter(|f| f.kind != FilterKind::LocalPermit)
+                .collect();
+            assert_eq!(rest, off, "{mode:?}");
+        }
+        e.set_enabled(false);
+        assert!(
+            e.desired_filters().is_empty(),
+            "firewall off: no filters at all"
+        );
+    }
+
+    #[test]
+    fn v120_local_drops_do_not_prompt_while_allow_local_is_on() {
+        let (mut e, _) = engine();
+        e.set_mode(FirewallMode::AskToConnect, &[]);
+        assert!(!e.suppress_ask_for(CURL, "192.168.1.5:445"));
+        e.set_allow_local(true);
+        assert!(e.suppress_ask_for(CURL, "192.168.1.5:445"));
+        assert!(e.suppress_ask_for(CURL, "[fe80::1]:5353"));
+        assert!(!e.suppress_ask_for(CURL, "8.8.8.8:53"));
     }
 
     fn kinds(f: &[FilterSpec]) -> BTreeMap<FilterKind, usize> {

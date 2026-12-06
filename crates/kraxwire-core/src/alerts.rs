@@ -39,10 +39,13 @@ pub enum AlertKind {
     SecuritySettings,
     /// A5, the Ask-to-connect request itself.
     AskToConnect,
+    /// 1.2.0: "Internet connection lost" / "restored" (with the outage length), a toast each.
+    /// Replaces the A4 log entry while it is enabled.
+    InternetState,
 }
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 13] = [
+    pub const ALL: [AlertKind; 14] = [
         AlertKind::FirstNetworkActivity,
         AlertKind::SystemFileChanged,
         AlertKind::DeviceListChanged,
@@ -56,6 +59,7 @@ impl AlertKind {
         AlertKind::RdpSession,
         AlertKind::SecuritySettings,
         AlertKind::AskToConnect,
+        AlertKind::InternetState,
     ];
 
     /// Stable numeric id (DB column). GlassWire's ID where one exists.
@@ -74,6 +78,7 @@ impl AlertKind {
             AlertKind::RdpSession => 16,
             AlertKind::SecuritySettings => 100,
             AlertKind::AskToConnect => 101,
+            AlertKind::InternetState => 102,
         }
     }
 
@@ -97,6 +102,7 @@ impl AlertKind {
             AlertKind::RdpSession => "RDP detection",
             AlertKind::SecuritySettings => "Security settings monitor",
             AlertKind::AskToConnect => "Ask to connect",
+            AlertKind::InternetState => "Internet connection lost / restored",
         }
     }
 
@@ -256,12 +262,98 @@ struct ConnState {
     candidate: Option<(bool, i64)>,
 }
 
+/// Debounce of the 1.2.0 internet state alerts: a change must hold this long.
+pub const INTERNET_DEBOUNCE_S: i64 = 10;
+
+/// A debounced internet state change (see [`InternetWatch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InternetChange {
+    /// Offline since `since` (the first offline observation).
+    Lost { since: i64 },
+    /// Back online; offline for `outage_s` seconds (first offline to first online
+    /// observation). `None` when the loss itself was never reported (offline at start).
+    Restored { outage_s: Option<i64> },
+}
+
+/// State machine behind [`AlertKind::InternetState`]: the first observation is the baseline;
+/// a different state is reported once it has held for [`INTERNET_DEBOUNCE_S`]; shorter flaps
+/// are ignored. Pure, driven by the caller's clock.
+#[derive(Debug, Default, Clone)]
+pub struct InternetWatch {
+    reported: Option<bool>,
+    candidate: Option<(bool, i64)>,
+    down_since: Option<i64>,
+}
+
+impl InternetWatch {
+    pub fn observe(&mut self, connected: bool, now: i64) -> Option<InternetChange> {
+        let Some(reported) = self.reported else {
+            self.reported = Some(connected);
+            return None;
+        };
+        if connected == reported {
+            self.candidate = None;
+            return None;
+        }
+        let since = match self.candidate {
+            Some((c, since)) if c == connected => since,
+            _ => {
+                self.candidate = Some((connected, now));
+                now
+            }
+        };
+        if now - since < INTERNET_DEBOUNCE_S {
+            return None;
+        }
+        self.reported = Some(connected);
+        self.candidate = None;
+        if connected {
+            let outage_s = self.down_since.take().map(|d| (since - d).max(0));
+            Some(InternetChange::Restored { outage_s })
+        } else {
+            self.down_since = Some(since);
+            Some(InternetChange::Lost { since })
+        }
+    }
+
+    /// The wall clock went back by `secs`.
+    pub fn shift_deadlines(&mut self, secs: i64) {
+        if let Some((_, since)) = &mut self.candidate {
+            *since -= secs;
+        }
+        if let Some(d) = &mut self.down_since {
+            *d -= secs;
+        }
+    }
+}
+
+/// "45 s", "3 min 12 s", "2 h 5 min", "3 d 4 h".
+pub fn fmt_outage(secs: i64) -> String {
+    let s = secs.max(0);
+    match s {
+        0..=59 => format!("{s} s"),
+        60..=3_599 => match s % 60 {
+            0 => format!("{} min", s / 60),
+            r => format!("{} min {r} s", s / 60),
+        },
+        3_600..=86_399 => match (s % 3_600) / 60 {
+            0 => format!("{} h", s / 3_600),
+            m => format!("{} h {m} min", s / 3_600),
+        },
+        _ => match (s % 86_400) / 3_600 {
+            0 => format!("{} d", s / 86_400),
+            h => format!("{} d {h} h", s / 86_400),
+        },
+    }
+}
+
 /// Generates alerts from service observations.
 pub struct AlertEngine {
     clock: SharedClock,
     settings: AlertSettings,
     debounce_s: i64,
     conn: ConnState,
+    internet: InternetWatch,
     plan_fired: HashSet<(i64, u32)>,
 }
 
@@ -276,6 +368,7 @@ impl AlertEngine {
             settings,
             debounce_s: connectivity_debounce_s as i64,
             conn: ConnState::default(),
+            internet: InternetWatch::default(),
             plan_fired: HashSet::new(),
         }
     }
@@ -369,13 +462,53 @@ impl AlertEngine {
         if let Some((_, since)) = &mut self.conn.candidate {
             *since -= secs;
         }
+        self.internet.shift_deadlines(secs);
     }
 
     /// A4: feed connectivity observations (on change and periodically). An alert is raised
     /// once a new state has been stable for the debounce time. The first observation only
     /// sets the baseline.
+    ///
+    /// 1.2.0: while [`AlertKind::InternetState`] is enabled it is raised instead (10 s
+    /// debounce, with the outage length), and the A4 log entry is not.
     pub fn observe_connectivity(&mut self, connected: bool) -> Option<Alert> {
         let now = self.clock.now();
+        let change = self.internet.observe(connected, now);
+        let a4 = self.observe_a4(connected, now);
+        if self.settings.enabled(AlertKind::InternetState) {
+            return change.and_then(|c| self.internet_alert(c));
+        }
+        a4
+    }
+
+    fn internet_alert(&self, c: InternetChange) -> Option<Alert> {
+        let (title, body, data) = match c {
+            InternetChange::Lost { since } => (
+                "Internet connection lost",
+                "This PC has no internet access. Kraxwire tells you when it is back.".to_string(),
+                serde_json::json!({ "connected": false, "since": since }),
+            ),
+            InternetChange::Restored { outage_s } => (
+                "Internet connection restored",
+                match outage_s {
+                    Some(s) => format!("Internet access is back after {}.", fmt_outage(s)),
+                    None => "Internet access is back.".to_string(),
+                },
+                serde_json::json!({ "connected": true, "outage_s": outage_s }),
+            ),
+        };
+        self.emit(
+            AlertKind::InternetState,
+            None,
+            None,
+            title.into(),
+            body,
+            data,
+        )
+    }
+
+    /// The A4 (GlassWire "Internet access monitor") state machine.
+    fn observe_a4(&mut self, connected: bool, now: i64) -> Option<Alert> {
         let Some(reported) = self.conn.reported else {
             self.conn.reported = Some(connected);
             return None;
@@ -805,8 +938,83 @@ mod tests {
     }
 
     #[test]
+    fn v120_internet_state_debounce_flaps_and_outage_length() {
+        let mut w = InternetWatch::default();
+        let t0 = 10_000;
+        assert_eq!(w.observe(true, t0), None, "baseline");
+        // flaps shorter than 10 s are ignored
+        assert_eq!(w.observe(false, t0 + 1), None);
+        assert_eq!(w.observe(false, t0 + 10), None, "9 s offline");
+        assert_eq!(w.observe(true, t0 + 11), None, "back: candidate dropped");
+        // a stable loss, sampled every second
+        let mut got = Vec::new();
+        for t in 100..=200 {
+            if let Some(c) = w.observe(!(120..170).contains(&t), t0 + t) {
+                got.push((t, c));
+            }
+        }
+        assert_eq!(
+            got,
+            vec![
+                (130, InternetChange::Lost { since: t0 + 120 }),
+                (180, InternetChange::Restored { outage_s: Some(50) }),
+            ]
+        );
+        // offline at start: the restore has no length
+        let mut w = InternetWatch::default();
+        w.observe(false, 0);
+        assert_eq!(w.observe(true, 1), None, "debounced restore needs 10 s");
+        assert_eq!(
+            w.observe(true, 11),
+            Some(InternetChange::Restored { outage_s: None })
+        );
+        // the clock going back keeps the outage length
+        let mut w = InternetWatch::default();
+        w.observe(true, 50_000);
+        w.observe(false, 50_010);
+        assert!(w.observe(false, 50_020).is_some());
+        w.shift_deadlines(28_800);
+        w.observe(true, 50_100 - 28_800);
+        assert_eq!(
+            w.observe(true, 50_110 - 28_800),
+            Some(InternetChange::Restored { outage_s: Some(90) })
+        );
+    }
+
+    #[test]
+    fn v120_internet_state_alerts_are_important_and_replace_a4() {
+        let (mut e, c) = engine();
+        assert!(e.observe_connectivity(true).is_none());
+        e.observe_connectivity(false);
+        c.advance(10);
+        let lost = e.observe_connectivity(false).unwrap();
+        assert_eq!(lost.kind, AlertKind::InternetState);
+        assert_eq!(lost.title, "Internet connection lost");
+        assert_eq!(lost.severity, Severity::Important);
+        assert!(!lost.read);
+        c.advance(182); // offline from the first sample: 10 + 182 = 192 s
+        e.observe_connectivity(true);
+        c.advance(10);
+        let back = e.observe_connectivity(true).unwrap();
+        assert_eq!(back.title, "Internet connection restored");
+        assert_eq!(back.body, "Internet access is back after 3 min 12 s.");
+        assert_eq!(fmt_outage(45), "45 s");
+        assert_eq!(fmt_outage(3_600 + 300), "1 h 5 min");
+        assert_eq!(fmt_outage(2 * 86_400), "2 d");
+        // turned off: the A4 log entry comes back
+        e.set_settings(disabled(AlertKind::InternetState), 10);
+        e.observe_connectivity(false);
+        c.advance(10);
+        assert_eq!(
+            e.observe_connectivity(false).unwrap().kind,
+            AlertKind::InternetAccess
+        );
+    }
+
+    #[test]
     fn a4_connectivity_lost_and_restored_with_debounce() {
         let (mut e, c) = engine();
+        e.set_settings(disabled(AlertKind::InternetState), 10);
         assert!(e.observe_connectivity(true).is_none(), "baseline");
         // a 5 s flap is ignored
         assert!(e.observe_connectivity(false).is_none());
@@ -832,7 +1040,9 @@ mod tests {
             "Internet connection now available."
         );
         // disabled type: state still tracked, nothing emitted
-        e.set_settings(disabled(AlertKind::InternetAccess), 10);
+        let mut off = disabled(AlertKind::InternetAccess);
+        off.set(AlertKind::InternetState, false);
+        e.set_settings(off, 10);
         e.observe_connectivity(false);
         c.advance(10);
         assert!(e.observe_connectivity(false).is_none());
@@ -841,7 +1051,7 @@ mod tests {
     #[test]
     fn a4_debounce_completes_after_the_clock_went_back() {
         let c = FakeClock::at(100_000);
-        let mut e = AlertEngine::new(c.clone(), AlertSettings::default(), 5);
+        let mut e = AlertEngine::new(c.clone(), disabled(AlertKind::InternetState), 5);
         assert!(e.observe_connectivity(true).is_none(), "baseline");
         assert!(e.observe_connectivity(false).is_none(), "candidate");
         c.advance(2);
@@ -860,7 +1070,7 @@ mod tests {
         // The deferred VM test: the NIC is off for 20 s; the service samples every second
         // with the default 5 s debounce. Exactly one "lost" and one "restored" alert.
         let c = FakeClock::at(1_000);
-        let mut e = AlertEngine::new(c.clone(), AlertSettings::default(), 5);
+        let mut e = AlertEngine::new(c.clone(), disabled(AlertKind::InternetState), 5);
         let mut alerts = Vec::new();
         let mut sample = |e: &mut AlertEngine, up: bool| {
             if let Some(a) = e.observe_connectivity(up) {
@@ -954,8 +1164,15 @@ mod tests {
     fn a23_every_kind_is_suppressed_when_disabled() {
         let c = FakeClock::at(1_000);
         for k in AlertKind::ALL {
-            let mut on = AlertEngine::new(c.clone(), AlertSettings::default(), 0);
-            let mut off = AlertEngine::new(c.clone(), disabled(k), 0);
+            // A4 only fires while the 1.2.0 internet state alert is off.
+            let mut base = AlertSettings::default();
+            if k == AlertKind::InternetAccess {
+                base.set(AlertKind::InternetState, false);
+            }
+            let mut off_s = base.clone();
+            off_s.set(k, false);
+            let mut on = AlertEngine::new(c.clone(), base, 0);
+            let mut off = AlertEngine::new(c.clone(), off_s, 0);
             let fire = |e: &mut AlertEngine| -> Option<Alert> {
                 match k {
                     AlertKind::FirstNetworkActivity => e.first_activity(&app("a"), None, None),
@@ -989,6 +1206,14 @@ mod tests {
                     AlertKind::InternetAccess => {
                         e.observe_connectivity(true);
                         e.observe_connectivity(false)
+                    }
+                    AlertKind::InternetState => {
+                        e.observe_connectivity(true);
+                        e.observe_connectivity(false);
+                        c.advance(INTERNET_DEBOUNCE_S);
+                        let a = e.observe_connectivity(false);
+                        c.advance(-INTERNET_DEBOUNCE_S);
+                        a
                     }
                     AlertKind::RdpSession => e.rdp_session("bob", Some("10.0.0.9"), true),
                     AlertKind::SecuritySettings => e.security_setting("Windows Firewall", false),

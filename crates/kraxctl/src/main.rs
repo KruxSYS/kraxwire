@@ -29,6 +29,9 @@ const USAGE: &str = "usage: kraxctl [--pipe ctl|view] <status|live|usage|apps|gr
   mode <click|ask|blockall|on|off>
   firewall <on|off>
   rule <allow|block|default|remove> <path> [in|out|both]
+  delete-app <path>      (removes its rules and filters, hides it until it connects again)
+  settings local on|off  (allow all local connections)
+  settings gate on|off   (block connections at startup until Kraxwire is ready)
   ask [<id> <allow|block|later> [remember]]
   essentials <path>...   (replaces the list)
   events [--seconds N]   (Ask/Firewall/Alerts/Apps events as JSON lines)
@@ -71,6 +74,10 @@ enum SettingsEdit {
     },
     Notifications(bool),
     Debounce(u32),
+    /// 1.2.0 "Allow all local connections".
+    Local(bool),
+    /// 1.2.0 "Block connections at startup until Kraxwire is ready".
+    Gate(bool),
 }
 
 /// Alert type by short name, settings label or variant name (case-insensitive).
@@ -198,6 +205,18 @@ fn parse_alerts_settings(rest: &[&str], pipe: Option<PipeKind>) -> Result<Cmd, S
         }),
         ["settings", "notifications", onoff] => {
             Action::EditSettings(SettingsEdit::Notifications(*onoff == "on"))
+        }
+        ["settings", which @ ("local" | "gate"), onoff] => {
+            let on = match *onoff {
+                "on" => true,
+                "off" => false,
+                o => return Err(format!("settings {which} needs on|off, not {o}")),
+            };
+            Action::EditSettings(if *which == "local" {
+                SettingsEdit::Local(on)
+            } else {
+                SettingsEdit::Gate(on)
+            })
         }
         ["settings", "debounce", secs] => Action::EditSettings(SettingsEdit::Debounce(
             secs.parse().map_err(|_| "debounce needs seconds")?,
@@ -424,6 +443,13 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
                 action = Some(Action::One(Request::SetEssentials { paths }));
             }
             "reset" => action = Some(Action::One(Request::ResetFirewall)),
+            "delete-app" => {
+                i += 1;
+                let app = rest.get(i).ok_or("delete-app needs an executable path")?;
+                action = Some(Action::One(Request::DeleteApp {
+                    app: app.to_string(),
+                }));
+            }
             "rule" => {
                 let act = *rest
                     .get(i + 1)
@@ -855,6 +881,8 @@ fn run(cmd: Cmd) -> i32 {
                 }
                 SettingsEdit::Notifications(on) => s.notifications = on,
                 SettingsEdit::Debounce(v) => s.connectivity_debounce_s = v,
+                SettingsEdit::Local(on) => s.allow_local = on,
+                SettingsEdit::Gate(on) => s.startup_gate = on,
             }
             match c.request(Request::SetSettings {
                 settings: s.clone(),

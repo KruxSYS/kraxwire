@@ -36,6 +36,7 @@ pub fn kind_style(k: AlertKind) -> (Color32, &'static str) {
         AlertKind::RdpSession => (theme::WARN, "\u{25a3}"),
         AlertKind::SecuritySettings => (theme::DANGER, "\u{25c6}"),
         AlertKind::AskToConnect => (theme::WARN, "?"),
+        AlertKind::InternetState => (theme::ACCENT, "\u{25cf}"),
     }
 }
 

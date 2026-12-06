@@ -202,6 +202,7 @@ impl App {
         }
         let rules = db.load_rules().unwrap_or_default();
         let mut rules = RulesEngine::new(clock.clone(), fw_state, rules, self_paths());
+        rules.set_allow_local(settings.allow_local);
         // Before 1.1.1 System was prompted in Ask to connect, and answering stored a `system`
         // rule; System is always permitted now, so such a rule is stale.
         for r in rules.purge_system_rules() {
@@ -584,7 +585,14 @@ fn self_paths() -> Vec<String> {
     let mut v = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            for name in ["kraxwire-service.exe", "kraxctl.exe", "kraxwire.exe"] {
+            // kraxwire-update.exe too: the GUI's "Install" and the daily task download the
+            // update with it, which Ask to connect / Block all must never stop.
+            for name in [
+                "kraxwire-service.exe",
+                "kraxctl.exe",
+                "kraxwire.exe",
+                "kraxwire-update.exe",
+            ] {
                 let p = dir.join(name);
                 if p.exists() {
                     v.push(p.to_string_lossy().into_owned());
@@ -1524,6 +1532,37 @@ impl Handler for SvcHandler {
                 drop(inner);
                 Ok(firewall_changed(&self.shared, vec![]))
             }
+            Request::DeleteApp { app } => {
+                let key = kraxwire_core::model::app_key(&app);
+                let mut inner = self.shared.inner();
+                let rule = inner.rules.delete_app(&key);
+                if rule.is_some() {
+                    inner.db.delete_rule(&key).map_err(db_err)?;
+                }
+                let hidden = inner.db.hide_app(&key).map_err(db_err)?;
+                if rule.is_none() && !hidden {
+                    return Err(IpcError::new(
+                        ErrorCode::BadRequest,
+                        format!("no app {key}"),
+                    ));
+                }
+                // Its next traffic is a first sighting again (A1, Ask prompt).
+                inner.meta_seen.remove(&key);
+                let resolved = inner.ask.resolve_app(&key);
+                reconcile_filters(&mut inner);
+                log::info!(
+                    "app {key} deleted from the firewall (rule {}, usage kept)",
+                    if rule.is_some() { "removed" } else { "none" }
+                );
+                drop(inner);
+                for r in resolved {
+                    self.shared.broadcast(Event::AskResolved {
+                        ask_id: r.id,
+                        decision: None,
+                    });
+                }
+                Ok(firewall_changed(&self.shared, vec![]))
+            }
             Request::DeleteAlerts { sel } => {
                 let n = self.shared.inner().db.delete_alerts(&sel).map_err(db_err)?;
                 log::info!("deleted {n} alerts");
@@ -1532,6 +1571,7 @@ impl Handler for SvcHandler {
             Request::SetSettings { settings } => {
                 let mut inner = self.shared.inner();
                 let plan_changed = inner.settings.data_plan != settings.data_plan;
+                let local_changed = inner.settings.allow_local != settings.allow_local;
                 inner
                     .alerts
                     .set_settings(settings.alerts.clone(), settings.connectivity_debounce_s);
@@ -1545,6 +1585,14 @@ impl Handler for SvcHandler {
                 inner.settings = settings;
                 let s = inner.settings.clone();
                 inner.db.save_settings(&s).map_err(db_err)?;
+                if local_changed {
+                    inner.rules.set_allow_local(s.allow_local);
+                    reconcile_filters(&mut inner);
+                    log::info!(
+                        "allow all local connections: {}",
+                        if s.allow_local { "on" } else { "off" }
+                    );
+                }
                 log::info!(
                     "settings updated (disabled alert types: {:?}, data plan {})",
                     s.alerts.disabled,

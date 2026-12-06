@@ -14,7 +14,7 @@ pub enum SpeedUnits {
     Bytes,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub speed_units: SpeedUnits,
@@ -39,6 +39,37 @@ pub struct Settings {
     pub graph_auto_scale: bool,
     /// Notification popups disappear after this many seconds (0 = stay until closed).
     pub popup_seconds: u32,
+    /// 1.2.0 "Allow all local connections": local remotes are never prompted or blocked.
+    pub allow_local: bool,
+    /// 1.2.0 "Block connections at startup until Kraxwire is ready" (the startup gate).
+    pub startup_gate: bool,
+    /// 1.2.0 VirusTotal API key, encrypted with DPAPI for the Windows user who entered it
+    /// (hex). Never logged: `Debug` prints only whether it is set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vt_key_dpapi: Option<String>,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings")
+            .field("speed_units", &self.speed_units)
+            .field("resolve_hostnames", &self.resolve_hostnames)
+            .field("show_ports", &self.show_ports)
+            .field("notifications", &self.notifications)
+            .field("snooze_until", &self.snooze_until)
+            .field("incognito", &self.incognito)
+            .field("retention", &self.retention)
+            .field("alerts", &self.alerts)
+            .field("data_plan", &self.data_plan)
+            .field("connectivity_debounce_s", &self.connectivity_debounce_s)
+            .field("graph_scale", &self.graph_scale)
+            .field("graph_auto_scale", &self.graph_auto_scale)
+            .field("popup_seconds", &self.popup_seconds)
+            .field("allow_local", &self.allow_local)
+            .field("startup_gate", &self.startup_gate)
+            .field("vt_key_dpapi", &self.vt_key_dpapi.as_ref().map(|_| "<set>"))
+            .finish()
+    }
 }
 
 impl Default for Settings {
@@ -57,6 +88,9 @@ impl Default for Settings {
             graph_scale: GraphScale::Min5,
             graph_auto_scale: true,
             popup_seconds: 8,
+            allow_local: false,
+            startup_gate: false,
+            vt_key_dpapi: None,
         }
     }
 }
@@ -144,8 +178,9 @@ mod tests {
         assert!(e.system_file_changed("hosts").is_none());
         // Logs-severity alerts never pop up.
         s.snooze_until = None;
-        let e = AlertEngine::new(FakeClock::at(1_000), Default::default(), 0);
-        let mut e = e;
+        let mut only_a4 = crate::alerts::AlertSettings::default();
+        only_a4.set(AlertKind::InternetState, false);
+        let mut e = AlertEngine::new(FakeClock::at(1_000), only_a4, 0);
         e.observe_connectivity(true);
         let lost = e.observe_connectivity(false).unwrap();
         assert!(!s.notify_alert(&lost, 1_000));
@@ -153,6 +188,7 @@ mod tests {
 
     #[test]
     fn settings_from_older_versions_get_new_defaults() {
+        use crate::alerts::AlertKind;
         // M8-era settings JSON (no graph/popup fields) still loads.
         let old = r#"{"speed_units":"Bytes","notifications":false,"connectivity_debounce_s":10}"#;
         let s: Settings = serde_json::from_str(old).unwrap();
@@ -161,6 +197,19 @@ mod tests {
         assert_eq!(s.graph_scale, GraphScale::Min5);
         assert!(s.graph_auto_scale);
         assert_eq!(s.popup_seconds, 8);
+        // 1.2.0 settings get their defaults.
+        assert!(!s.allow_local && !s.startup_gate && s.vt_key_dpapi.is_none());
+        assert!(s.alerts.enabled(AlertKind::InternetState));
+    }
+
+    #[test]
+    fn the_virustotal_key_never_shows_in_debug_output() {
+        let s = Settings {
+            vt_key_dpapi: Some("01000000d08c9ddf0115d1118c7a00c04fc297eb".into()),
+            ..Settings::default()
+        };
+        let d = format!("{s:?}");
+        assert!(d.contains("<set>") && !d.contains("d08c9ddf"), "{d}");
     }
 
     #[test]

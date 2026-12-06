@@ -204,7 +204,7 @@ pub fn ask_for_drop(
     remote: &str,
     host: Option<&str>,
 ) -> (Option<AskRequest>, Option<Alert>) {
-    if rules.suppress_ask(app) {
+    if rules.suppress_ask_for(app, remote) {
         return (None, None);
     }
     let request = ask.on_drop(app, direction, remote, host);

@@ -352,6 +352,29 @@ impl Wfp {
         let mut own_bytes: Vec<u8>;
         let mut own_blob = FWP_BYTE_BLOB::default();
         let mut appid_from_wfp = false;
+        // "Allow all local connections": one condition per local network (conditions on the
+        // same field are OR'ed by WFP). The address structs must outlive FwpmFilterAdd0.
+        let mut v4_nets: Vec<FWP_V4_ADDR_AND_MASK> = Vec::new();
+        let mut v6_nets: Vec<FWP_V6_ADDR_AND_MASK> = Vec::new();
+        if spec.kind == FilterKind::LocalPermit {
+            if matches!(spec.layer, Layer::ConnectV4 | Layer::RecvAcceptV4) {
+                v4_nets = kraxwire_core::netclass::LOCAL_V4
+                    .iter()
+                    .map(|(net, len)| FWP_V4_ADDR_AND_MASK {
+                        addr: u32::from(*net),
+                        mask: if *len == 0 { 0 } else { u32::MAX << (32 - len) },
+                    })
+                    .collect();
+            } else {
+                v6_nets = kraxwire_core::netclass::LOCAL_V6
+                    .iter()
+                    .map(|(net, len)| FWP_V6_ADDR_AND_MASK {
+                        addr: net.octets(),
+                        prefixLength: *len,
+                    })
+                    .collect();
+            }
+        }
         let app_match = wfp_app_match(spec.app.as_deref())
             .ok_or_else(|| format!("no WFP app id for {:?}", spec.app))?;
         if let WfpAppMatch::Literal(bytes) = app_match {
@@ -392,6 +415,27 @@ impl Wfp {
                     Anonymous: FWP_CONDITION_VALUE0_0 { byteBlob: appid },
                 },
             });
+        } else if spec.kind == FilterKind::LocalPermit {
+            for n in v4_nets.iter_mut() {
+                conditions.push(FWPM_FILTER_CONDITION0 {
+                    fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                    matchType: FWP_MATCH_EQUAL,
+                    conditionValue: FWP_CONDITION_VALUE0 {
+                        r#type: FWP_V4_ADDR_MASK,
+                        Anonymous: FWP_CONDITION_VALUE0_0 { v4AddrMask: n },
+                    },
+                });
+            }
+            for n in v6_nets.iter_mut() {
+                conditions.push(FWPM_FILTER_CONDITION0 {
+                    fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                    matchType: FWP_MATCH_EQUAL,
+                    conditionValue: FWP_CONDITION_VALUE0 {
+                        r#type: FWP_V6_ADDR_MASK,
+                        Anonymous: FWP_CONDITION_VALUE0_0 { v6AddrMask: n },
+                    },
+                });
+            }
         } else if spec.kind == FilterKind::LoopbackPermit {
             conditions.push(FWPM_FILTER_CONDITION0 {
                 fieldKey: FWPM_CONDITION_FLAGS,

@@ -4,6 +4,7 @@
 
 pub mod display;
 pub mod etw;
+pub mod http;
 pub mod icon;
 pub mod monitors;
 pub mod netinfo;

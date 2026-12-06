@@ -85,7 +85,14 @@ WHERE first_seen = 0 AND (
     OR EXISTS (SELECT 1 FROM traffic_hour WHERE app_id = apps.id)
     OR EXISTS (SELECT 1 FROM traffic_day WHERE app_id = apps.id));
 "#,
+    // 1.2.0: Ask to connect became the default mode. A database from an earlier version that
+    // never stored a firewall state ran in Click to block; `migrate` stores that explicitly so
+    // the upgrade does not change the mode (fresh databases skip it and start in Ask).
+    "SELECT 1;",
 ];
+
+/// Index in [`MIGRATIONS`] of the 1.2.0 "keep Click to block" step.
+const PIN_MODE_MIGRATION: usize = 4;
 
 fn tier_table(t: Tier) -> &'static str {
     match t {
@@ -154,6 +161,16 @@ impl Db {
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
             let tx = self.conn.transaction()?;
             tx.execute_batch(sql)?;
+            if i == PIN_MODE_MIGRATION && current > 0 {
+                let old_default = FirewallState {
+                    mode: crate::rules::FirewallMode::ClickToBlock,
+                    ..FirewallState::default()
+                };
+                tx.execute(
+                    "INSERT INTO fw_state (key, value) VALUES ('state', ?1) ON CONFLICT(key) DO NOTHING",
+                    [serde_json::to_string(&old_default)?],
+                )?;
+            }
             tx.pragma_update(None, "user_version", (i + 1) as i64)?;
             tx.commit()?;
             applied += 1;
@@ -259,9 +276,21 @@ impl Db {
             .optional()?)
     }
 
+    /// "Delete from the firewall" (1.2.0): the app leaves the app list (`list_apps`) and the
+    /// known apps, and forgets its analysed identity, so its next traffic makes it a new app
+    /// again (first activity, Ask prompt). Its usage history stays. Returns whether it existed.
+    pub fn hide_app(&mut self, path: &str) -> DbResult<bool> {
+        let n = self.conn.execute(
+            "UPDATE apps SET hidden = 1, sha256 = NULL, size = NULL, mtime = NULL,
+               publisher = NULL, version = NULL WHERE path = ?1",
+            [path],
+        )?;
+        Ok(n > 0)
+    }
+
     pub fn list_apps(&self) -> DbResult<Vec<AppInfo>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT {} FROM apps ORDER BY last_seen DESC, path",
+            "SELECT {} FROM apps WHERE hidden = 0 ORDER BY last_seen DESC, path",
             Self::APP_COLS
         ))?;
         let v = st
@@ -281,7 +310,8 @@ impl Db {
              JOIN (SELECT app_id, host_id FROM traffic_minute
                    UNION SELECT app_id, host_id FROM traffic_hour
                    UNION SELECT app_id, host_id FROM traffic_day) t ON t.app_id = a.id
-             JOIN hosts h ON h.id = t.host_id",
+             JOIN hosts h ON h.id = t.host_id
+             WHERE a.hidden = 0",
         )?;
         let pairs = st
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
@@ -370,8 +400,9 @@ impl Db {
             // seen with its first stored traffic. The id cache skips the INSERT above, so this
             // is a separate, per-app update (found on the VM: a curl blocked within its first
             // minute was never "known" and Ask to connect blocked it).
+            // A deleted (hidden) app that sends traffic again comes back as a new app.
             let mut seen = tx.prepare_cached(
-                "UPDATE apps SET first_seen = ?2 WHERE id = ?1 AND first_seen = 0",
+                "UPDATE apps SET first_seen = ?2, hidden = 0 WHERE id = ?1 AND (first_seen = 0 OR hidden = 1)",
             )?;
             for a in apps {
                 seen.execute(params![a, now])?;
@@ -1298,6 +1329,91 @@ mod tests {
             db.known_app_paths().unwrap(),
             vec![r"c:\windows\system32\curl.exe".to_string()]
         );
+    }
+
+    /// 1.2.0: an existing database without a stored firewall state keeps Click to block; a new
+    /// database starts in Ask to connect; a stored mode is never touched.
+    #[test]
+    fn migration_5_keeps_click_to_block_for_existing_databases() {
+        use crate::rules::FirewallMode;
+        assert_eq!(
+            Db::open_in_memory().unwrap().load_fw_state().unwrap().mode,
+            FirewallMode::AskToConnect,
+            "fresh database"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        for (name, stored) in [
+            ("none.db", None),
+            ("ask.db", Some(FirewallMode::AskToConnect)),
+            ("block.db", Some(FirewallMode::BlockAll)),
+        ] {
+            let path = dir.path().join(name);
+            {
+                let conn = Connection::open(&path).unwrap();
+                for m in &MIGRATIONS[..PIN_MODE_MIGRATION] {
+                    conn.execute_batch(m).unwrap();
+                }
+                conn.pragma_update(None, "user_version", PIN_MODE_MIGRATION as i64)
+                    .unwrap();
+                if let Some(mode) = stored {
+                    let st = FirewallState {
+                        mode,
+                        ..FirewallState::default()
+                    };
+                    conn.execute(
+                        "INSERT INTO fw_state (key, value) VALUES ('state', ?1)",
+                        [serde_json::to_string(&st).unwrap()],
+                    )
+                    .unwrap();
+                }
+            }
+            let mut db = Db::open(&path).unwrap();
+            assert_eq!(db.schema_version().unwrap(), MIGRATIONS.len() as i64);
+            let want = stored.unwrap_or(FirewallMode::ClickToBlock);
+            assert_eq!(db.load_fw_state().unwrap().mode, want, "{name}");
+            assert_eq!(db.migrate().unwrap(), 0);
+        }
+    }
+
+    /// 1.2.0 "Delete from the firewall": the app leaves the list and the known apps, keeps its
+    /// usage, and comes back as a new app with its next traffic.
+    #[test]
+    fn deleted_app_is_hidden_until_it_sends_traffic_again() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.upsert_app(&curl()).unwrap();
+        fill(&mut db);
+        let curl_path = r"c:\windows\system32\curl.exe";
+        let usage_before = db.tier_rows(Tier::Minute, 0, i64::MAX).unwrap();
+        assert!(db.known_app_paths().unwrap().iter().any(|p| p == curl_path));
+        assert!(db.hide_app(curl_path).unwrap());
+        assert!(!db.hide_app(r"c:\nope.exe").unwrap());
+        assert!(db.list_apps().unwrap().iter().all(|a| a.path != curl_path));
+        assert!(db.known_app_paths().unwrap().iter().all(|p| p != curl_path));
+        let a = db.get_app(curl_path).unwrap().unwrap();
+        assert_eq!(
+            (a.sha256, a.size, a.mtime),
+            (None, None, None),
+            "identity forgotten"
+        );
+        assert_eq!(
+            db.tier_rows(Tier::Minute, 0, i64::MAX).unwrap(),
+            usage_before,
+            "usage history stays"
+        );
+        // New traffic: back in the list, as a new app.
+        let row = Row {
+            ts: T0 + 600,
+            key: key(curl_path, "93.184.216.34", Proto::Tcp, 443),
+            bytes_in: 1,
+            bytes_out: 1,
+        };
+        db.add_traffic(&[row], T0 + 600).unwrap();
+        let back = db.list_apps().unwrap();
+        let a = back
+            .iter()
+            .find(|a| a.path == curl_path)
+            .expect("listed again");
+        assert_eq!(a.first_seen, T0 + 600);
     }
 
     /// Migration 3: names stored under `::ffff:` keys by 0.1.0 move to the IPv4 host rows.
