@@ -27,7 +27,8 @@ pub enum DbError {
 pub type DbResult<T> = Result<T, DbError>;
 
 /// Versioned migrations; index + 1 = `user_version` after applying.
-pub const MIGRATIONS: &[&str] = &[r#"
+pub const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE apps (
     id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, name TEXT, publisher TEXT, version TEXT,
     sha256 TEXT, size INTEGER, mtime INTEGER, first_seen INTEGER NOT NULL DEFAULT 0,
@@ -54,7 +55,14 @@ CREATE TABLE alerts (
 CREATE INDEX alerts_ts ON alerts(ts);
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
-"#];
+"#,
+    // 0.1.1: catalog signatures are now recognised (sshd.exe, many System32 tools). Forget the
+    // hash of apps stored as unsigned so each is analysed once more; a None → Some publisher
+    // raises no A2 alert.
+    r#"
+UPDATE apps SET sha256 = NULL WHERE publisher IS NULL AND sha256 IS NOT NULL;
+"#,
+];
 
 fn tier_table(t: Tier) -> &'static str {
     match t {
@@ -828,6 +836,48 @@ mod tests {
             db.hostname("93.184.216.34").unwrap(),
             db.adapter_total(0, i64::MAX).unwrap(),
         )
+    }
+
+    /// Migration 2: apps stored as unsigned by 0.1.0 (no catalog check) lose their hash, so the
+    /// service analyses them once more; signed apps keep theirs.
+    #[test]
+    fn migration_2_rechecks_apps_stored_as_unsigned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v1.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute_batch(
+                "INSERT INTO apps (path, name, publisher, sha256, size, mtime) VALUES
+                   ('c:\\windows\\system32\\openssh\\sshd.exe', 'sshd.exe', NULL, 'aa', 1, 2),
+                   ('c:\\windows\\system32\\curl.exe', 'curl.exe', 'Microsoft Windows', 'bb', 3, 4);",
+            )
+            .unwrap();
+        }
+        let mut db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), MIGRATIONS.len() as i64);
+        let sshd = db
+            .get_app(r"c:\windows\system32\openssh\sshd.exe")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (sshd.sha256, sshd.size, sshd.mtime),
+            (None, Some(1), Some(2))
+        );
+        assert!(crate::alerts::needs_rehash(
+            &db.get_app(r"c:\windows\system32\openssh\sshd.exe")
+                .unwrap()
+                .unwrap(),
+            Some(1),
+            Some(2)
+        ));
+        let curl = db
+            .get_app(r"c:\windows\system32\curl.exe")
+            .unwrap()
+            .unwrap();
+        assert_eq!(curl.sha256.as_deref(), Some("bb"));
+        assert_eq!(db.migrate().unwrap(), 0, "applied once");
     }
 
     #[test]

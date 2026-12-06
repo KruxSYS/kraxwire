@@ -2,17 +2,27 @@
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
 use kraxwire_core::model::{app_file_name, app_key, ResolvedProc};
 use sha2::{Digest, Sha256};
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND};
-use windows::Win32::Security::Cryptography::{CertGetNameStringW, CERT_NAME_SIMPLE_DISPLAY_TYPE};
+use windows::Win32::Security::Cryptography::Catalog::{
+    CryptCATAdminAcquireContext2, CryptCATAdminCalcHashFromFileHandle2,
+    CryptCATAdminEnumCatalogFromHash, CryptCATAdminReleaseCatalogContext,
+    CryptCATAdminReleaseContext, CryptCATCatalogInfoFromContext, CATALOG_INFO,
+};
+use windows::Win32::Security::Cryptography::{
+    CertGetNameStringW, BCRYPT_SHA1_ALGORITHM, BCRYPT_SHA256_ALGORITHM,
+    CERT_NAME_SIMPLE_DISPLAY_TYPE,
+};
 use windows::Win32::Security::WinTrust::{
     WTHelperGetProvCertFromChain, WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData,
-    WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0,
-    WINTRUST_FILE_INFO, WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_NONE, WTD_REVOKE_NONE,
+    WinVerifyTrust, DRIVER_ACTION_VERIFY, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_CATALOG_INFO,
+    WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_DATA_UNION_CHOICE, WINTRUST_FILE_INFO,
+    WTD_CHOICE_CATALOG, WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_NONE, WTD_REVOKE_NONE,
     WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UICONTEXT_EXECUTE, WTD_UI_NONE,
 };
 use windows::Win32::System::Threading::{
@@ -206,7 +216,9 @@ pub fn file_version(path: &Path) -> Option<String> {
     }
 }
 
-/// Signer CN when the file has a valid Authenticode signature.
+/// Signer CN when the file has a valid Authenticode signature, embedded or through a system
+/// catalog. Most Windows binaries (OpenSSH's sshd.exe, many System32 tools) carry no embedded
+/// signature and are signed only through a catalog, so both are checked, as Explorer does.
 pub fn signer_cn(path: &Path) -> Option<String> {
     let wide = HSTRING::from(path.as_os_str());
     let mut file_info = WINTRUST_FILE_INFO {
@@ -215,25 +227,113 @@ pub fn signer_cn(path: &Path) -> Option<String> {
         hFile: HANDLE::default(),
         pgKnownSubject: std::ptr::null_mut(),
     };
-    let mut data = WINTRUST_DATA {
+    let mut data = trust_data(
+        WTD_CHOICE_FILE,
+        WINTRUST_DATA_0 {
+            pFile: &mut file_info,
+        },
+    );
+    // SAFETY: `data` points at `file_info`, which points at `wide`; all outlive the call.
+    unsafe { verify_signer(&mut data) }.or_else(|| catalog_signer_cn(path, &wide))
+}
+
+fn trust_data(choice: WINTRUST_DATA_UNION_CHOICE, subject: WINTRUST_DATA_0) -> WINTRUST_DATA {
+    WINTRUST_DATA {
         cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
         dwUIChoice: WTD_UI_NONE,
         fdwRevocationChecks: WTD_REVOKE_NONE,
-        dwUnionChoice: WTD_CHOICE_FILE,
-        Anonymous: WINTRUST_DATA_0 {
-            pFile: &mut file_info,
-        },
+        dwUnionChoice: choice,
+        Anonymous: subject,
         dwStateAction: WTD_STATEACTION_VERIFY,
         dwProvFlags: WTD_REVOCATION_CHECK_NONE,
         dwUIContext: WTD_UICONTEXT_EXECUTE,
         ..Default::default()
-    };
+    }
+}
+
+/// The catalog that lists the file's hash (SHA-256 catalogs first, then the older SHA-1 ones)
+/// and, if that catalog member verifies, its signer.
+fn catalog_signer_cn(path: &Path, wide_path: &HSTRING) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let hfile = HANDLE(file.as_raw_handle());
+    for alg in [BCRYPT_SHA256_ALGORITHM, BCRYPT_SHA1_ALGORITHM] {
+        // SAFETY: every handle acquired here is released before the next iteration; `file`
+        // stays open for the whole loop.
+        unsafe {
+            let mut admin: isize = 0;
+            if CryptCATAdminAcquireContext2(
+                &mut admin,
+                Some(&DRIVER_ACTION_VERIFY),
+                alg,
+                None,
+                None,
+            )
+            .is_err()
+            {
+                continue;
+            }
+            let mut out = None;
+            let mut len = 0u32;
+            let _ = CryptCATAdminCalcHashFromFileHandle2(admin, hfile, &mut len, None, None);
+            let mut hash = vec![0u8; len as usize];
+            if len > 0
+                && CryptCATAdminCalcHashFromFileHandle2(
+                    admin,
+                    hfile,
+                    &mut len,
+                    Some(hash.as_mut_ptr()),
+                    None,
+                )
+                .is_ok()
+            {
+                let cat = CryptCATAdminEnumCatalogFromHash(admin, &hash, None, None);
+                if cat != 0 {
+                    let mut info = CATALOG_INFO {
+                        cbStruct: std::mem::size_of::<CATALOG_INFO>() as u32,
+                        ..Default::default()
+                    };
+                    if CryptCATCatalogInfoFromContext(cat, &mut info, 0).is_ok() {
+                        let tag: String = hash.iter().map(|b| format!("{b:02X}")).collect();
+                        let tag = HSTRING::from(tag);
+                        let mut ci = WINTRUST_CATALOG_INFO {
+                            cbStruct: std::mem::size_of::<WINTRUST_CATALOG_INFO>() as u32,
+                            pcwszCatalogFilePath: PCWSTR(info.wszCatalogFile.as_ptr()),
+                            pcwszMemberTag: PCWSTR(tag.as_ptr()),
+                            pcwszMemberFilePath: PCWSTR(wide_path.as_ptr()),
+                            hMemberFile: hfile,
+                            pbCalculatedFileHash: hash.as_mut_ptr(),
+                            cbCalculatedFileHash: len,
+                            hCatAdmin: admin,
+                            ..Default::default()
+                        };
+                        let mut data =
+                            trust_data(WTD_CHOICE_CATALOG, WINTRUST_DATA_0 { pCatalog: &mut ci });
+                        out = verify_signer(&mut data);
+                    }
+                    let _ = CryptCATAdminReleaseCatalogContext(admin, cat, 0);
+                }
+            }
+            let _ = CryptCATAdminReleaseContext(admin, 0);
+            if out.is_some() {
+                return out;
+            }
+        }
+    }
+    None
+}
+
+/// Runs WinVerifyTrust on `data` and returns the leaf signer's display name if the signature
+/// is valid; always releases WinTrust's state.
+///
+/// # Safety
+/// `data`'s subject pointers must be valid for the duration of the call.
+unsafe fn verify_signer(data: &mut WINTRUST_DATA) -> Option<String> {
     let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     unsafe {
         let status = WinVerifyTrust(
             HWND::default(),
             &mut action,
-            &mut data as *mut _ as *mut core::ffi::c_void,
+            data as *mut _ as *mut core::ffi::c_void,
         );
         let mut out = None;
         if status == 0 {
@@ -279,7 +379,7 @@ pub fn signer_cn(path: &Path) -> Option<String> {
         let _ = WinVerifyTrust(
             HWND::default(),
             &mut action,
-            &mut data as *mut _ as *mut core::ffi::c_void,
+            data as *mut _ as *mut core::ffi::c_void,
         );
         out
     }

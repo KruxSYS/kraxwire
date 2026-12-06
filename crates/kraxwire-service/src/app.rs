@@ -1017,7 +1017,16 @@ fn metadata_loop(shared: Arc<Shared>, rx: Receiver<(String, String)>) {
         match stored_ok {
             Ok(_) => {
                 if let Some(old) = &stored {
-                    log::info!("app changed: {} ({:?})", app.path, app_changes(old, &app));
+                    let changes = app_changes(old, &app);
+                    if changes.is_empty() {
+                        log::info!(
+                            "app re-checked: {} ({})",
+                            app.path,
+                            app.publisher.as_deref().unwrap_or("unsigned")
+                        );
+                    } else {
+                        log::info!("app changed: {} ({changes:?})", app.path);
+                    }
                 } else {
                     log::info!(
                         "app seen: {} ({} , {})",
