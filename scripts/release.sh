@@ -27,8 +27,11 @@ fi
 
 # Build when dist/ is stale: no dist/, a stale exe (build-dist.sh wipes dist/ each run), or a version
 # mismatch with the workspace.
+# The version stamp lives in the windres VERSIONINFO resource (build.rs -DKRAX_VER_STR), packed as
+# "Version<ver>Build<date>Revision<rev>"; the "Kraxwire <ver>" about box is not a plain string.
 ver_of() {
-    x86_64-w64-mingw32-strings "dist/$1.exe" 2>/dev/null | grep -m1 -oE 'Kraxwire [0-9]+\.[0-9]+\.[0-9]+' | awk '{print $2}' || true
+    x86_64-w64-mingw32-strings "dist/$1.exe" 2>/dev/null \
+        | grep -m1 -oE 'Version[0-9]+\.[0-9]+\.[0-9]+' | cut -c8- || true
 }
 STALE=0
 if [ ! -d dist ] || [ ! -f dist/kraxwire.exe ]; then
