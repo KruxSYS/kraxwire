@@ -515,7 +515,7 @@ pub fn confirm(
         .fill(theme::PANEL)
         .stroke(Stroke::new(1.0, theme::LINE_2))
         .inner_margin(18.0);
-    let resp = egui::Modal::new(egui::Id::new(("confirm", id)))
+    let resp = egui::Modal::new(egui::Id::NULL.with(("confirm", id)))
         .frame(frame)
         .backdrop_color(theme::TOPBAR.gamma_multiply(0.72))
         .show(ctx, |ui| {

@@ -177,6 +177,26 @@ impl DemoService {
                 last_seen: now,
             });
         }
+        // `KRAXWIRE_DEMO_EXTRA_APPS=N`: N more (quiet) apps, to check long lists at the
+        // minimum window size.
+        let extra: usize = std::env::var("KRAXWIRE_DEMO_EXTRA_APPS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        for i in 0..extra.min(500) {
+            let path = format!(r"c:\program files\demo tools\tool-{i:03}.exe");
+            let _ = db.upsert_app(&AppInfo {
+                name: kraxwire_core::model::app_file_name(&path).to_string(),
+                path,
+                publisher: (i % 3 != 0).then(|| "Demo Tools Ltd".to_string()),
+                version: Some(format!("1.{i}.0")),
+                sha256: None,
+                size: Some(200_000),
+                mtime: Some(now - 86_400 * 60),
+                first_seen: now - 86_400 * 20,
+                last_seen: now - 86_400 * 2,
+            });
+        }
         for (ip, name, _) in HOSTS {
             let _ = db.set_hostname(ip, name, "dns", now);
         }

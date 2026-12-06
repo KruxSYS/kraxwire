@@ -77,8 +77,8 @@ impl GraphView {
                 });
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.checkbox(&mut self.auto_scale, "Auto-Scale")
-                    .on_hover_text("Uncheck Auto-Scale to set the desired graph scale manually");
+                crate::views::toggle(ui, &mut self.auto_scale, "Auto-Scale")
+                    .on_hover_text("Turn Auto-Scale off to set the desired graph scale manually");
                 if !self.auto_scale {
                     let mut mb = self.manual_max / (1024.0 * 1024.0);
                     ui.add(
@@ -178,8 +178,8 @@ impl GraphView {
         };
         egui::Frame::new()
             .fill(theme::PANEL)
-            .corner_radius(4)
-            .inner_margin(6.0)
+            .stroke(Stroke::new(1.0, theme::LINE))
+            .inner_margin(egui::Margin::symmetric(0, 4))
             .show(ui, |ui| {
                 ui.set_min_height(ui.available_height());
                 egui::ScrollArea::vertical()
@@ -218,6 +218,8 @@ impl GraphView {
             });
     }
 
+    /// One filter entry (shared list row): optional app chip, name (ellipsized, full name on
+    /// hover) and the byte count right-aligned in mono.
     fn filter_row(
         &self,
         ui: &mut egui::Ui,
@@ -226,46 +228,34 @@ impl GraphView {
         total: u64,
         on: bool,
     ) -> bool {
-        let (rect, resp) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
-        if on {
-            ui.painter().rect_filled(rect, 3, theme::PANEL_HI);
-            ui.painter().rect_filled(
-                Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())),
-                0,
-                theme::ACCENT,
-            );
-        } else if resp.hovered() {
-            ui.painter().rect_filled(rect, 3, theme::BG);
-        }
-        // The byte count first (right-aligned), so a long name is ellipsized before it instead
-        // of being drawn underneath it.
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(rect.shrink2(Vec2::new(8.0, 3.0)))
-                .layout(Layout::right_to_left(Align::Center)),
-        );
-        child.label(
-            RichText::new(theme::bytes(total))
-                .font(theme::condensed(12.5))
-                .color(theme::TEXT_DIM),
-        );
-        child.add_space(6.0);
-        child.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            if let Some(k) = chip {
-                theme::app_chip(ui, k, 18.0);
-            }
-            ui.add(
-                egui::Label::new(RichText::new(label).font(if on {
-                    theme::medium(14.0)
-                } else {
-                    egui::FontId::proportional(14.0)
-                }))
-                .truncate(),
-            )
-            .on_hover_text(label);
-        });
-        resp.clicked()
+        let id = ui.id().with(("graph-filter-row", label, chip));
+        crate::views::list_row(ui, id, on, |ui| {
+            // The byte count first (right-aligned), so a long name is ellipsized before it
+            // instead of being drawn underneath it.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(theme::bytes(total))
+                        .font(theme::mono(12.0))
+                        .color(if on { theme::TEXT } else { theme::TEXT_DIM }),
+                );
+                ui.add_space(6.0);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    if let Some(k) = chip {
+                        theme::app_chip(ui, k, 18.0);
+                    }
+                    ui.add(
+                        egui::Label::new(RichText::new(label).font(if on {
+                            theme::semibold(14.0)
+                        } else {
+                            egui::FontId::proportional(14.0)
+                        }))
+                        .truncate(),
+                    )
+                    .on_hover_text(label);
+                });
+            });
+        })
+        .clicked()
     }
 
     fn canvas(
@@ -278,16 +268,30 @@ impl GraphView {
     ) {
         let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, 4, theme::PANEL);
-        let (points, end) = {
+        p.rect(
+            rect,
+            0,
+            theme::PANEL,
+            Stroke::new(1.0, theme::LINE),
+            egui::StrokeKind::Inside,
+        );
+        theme::brackets(&p, rect, theme::ACCENT);
+        let (points, end, live) = {
             let m = be.model();
-            (m.graph.clone(), m.graph_end)
+            (
+                m.graph.clone(),
+                m.graph_end,
+                matches!(
+                    m.conn,
+                    Some(crate::backend::Conn::Connected) | Some(crate::backend::Conn::Demo)
+                ),
+            )
         };
         let spec = w.scale.spec();
         let bucket = spec.bucket.max(1) as f64;
         let plot = Rect::from_min_max(
-            rect.min + Vec2::new(10.0, 30.0),
-            rect.max - Vec2::new(74.0, 24.0),
+            rect.min + Vec2::new(12.0, 40.0),
+            rect.max - Vec2::new(78.0, 24.0),
         );
 
         let rin: Vec<f64> = points.iter().map(|p| p.bytes_in as f64 / bucket).collect();
@@ -310,7 +314,7 @@ impl GraphView {
                 Pos2::new(plot.right() + 8.0, y),
                 Align2::LEFT_CENTER,
                 theme::rate(max * i as f64 / 4.0, bits),
-                theme::condensed(11.5),
+                theme::mono(11.0),
                 theme::TEXT_DIM,
             );
         }
@@ -319,7 +323,7 @@ impl GraphView {
             p.text(
                 plot.center(),
                 Align2::CENTER_CENTER,
-                "Waiting for data\u{2026}",
+                "Loading the graph\u{2026}",
                 egui::FontId::proportional(14.0),
                 theme::TEXT_DIM,
             );
@@ -357,7 +361,7 @@ impl GraphView {
                     Align2::CENTER_TOP
                 },
                 label,
-                theme::condensed(11.5),
+                theme::mono(11.0),
                 theme::TEXT_DIM,
             );
         }
@@ -390,23 +394,41 @@ impl GraphView {
         area(&rin, theme::INCOMING.gamma_multiply(0.30), theme::INCOMING);
         area(&rout, theme::OUTGOING.gamma_multiply(0.30), theme::OUTGOING);
 
-        // legend with the current (last bucket) rate
+        // panel label and legend: FIG.01 TRAFFIC, then IN/OUT readouts with the current
+        // (last bucket) rate; "—" while there is no live service.
         let last_in = rin.last().copied().unwrap_or(0.0);
         let last_out = rout.last().copied().unwrap_or(0.0);
         let mut x = rect.left() + 12.0;
-        for (label, v, c) in [
-            ("Incoming", last_in, theme::INCOMING),
-            ("Outgoing", last_out, theme::OUTGOING),
+        let ty = rect.top() + 18.0;
+        for (t, c) in [("FIG.01", theme::ACCENT), ("TRAFFIC", theme::TEXT_DIM)] {
+            let g = p.layout_no_wrap(t.to_string(), theme::mono(11.0), c);
+            let w = g.size().x;
+            p.galley(Pos2::new(x, ty - g.size().y / 2.0), g, c);
+            x += w + 10.0;
+        }
+        x += 8.0;
+        for (arrow, label, v, c) in [
+            ("\u{2193}", "IN", last_in, theme::INCOMING),
+            ("\u{2191}", "OUT", last_out, theme::OUTGOING),
         ] {
-            p.circle_filled(Pos2::new(x + 4.0, rect.top() + 15.0), 4.0, c);
+            p.rect_filled(
+                Rect::from_center_size(Pos2::new(x + 4.0, ty), Vec2::new(8.0, 8.0)),
+                0,
+                c,
+            );
+            let value = if live {
+                theme::rate(v, bits)
+            } else {
+                "\u{2014}".to_string()
+            };
             let g = p.layout_no_wrap(
-                format!("{label}  {}", theme::rate(v, bits)),
-                egui::FontId::proportional(13.0),
-                theme::TEXT,
+                format!("{arrow} {label} {value}"),
+                theme::mono(12.5),
+                c,
             );
             let wdt = g.size().x;
-            p.galley(Pos2::new(x + 14.0, rect.top() + 7.0), g, theme::TEXT);
-            x += wdt + 34.0;
+            p.galley(Pos2::new(x + 14.0, ty - g.size().y / 2.0), g, c);
+            x += wdt + 30.0;
         }
         let filter_text = match (&w.filter.app, &w.filter.host, w.filter.traffic_type) {
             (Some(a), _, _) => Some(theme::app_name(a)),
@@ -437,16 +459,37 @@ impl GraphView {
             right = format!("PAUSED \u{00b7} {right}");
         }
         p.text(
-            Pos2::new(rect.right() - 12.0, rect.top() + 15.0),
+            Pos2::new(rect.right() - 14.0, ty),
             Align2::RIGHT_CENTER,
             right,
-            egui::FontId::proportional(12.0),
+            theme::mono(11.0),
             if w.paused_at.is_some() {
                 theme::WARN
             } else {
                 theme::TEXT_DIM
             },
         );
+
+        // nothing recorded in the whole range: say so, and offer a longer range
+        if peak <= 0.0 && live {
+            let msg = Rect::from_center_size(plot.center(), Vec2::new(360.0, 96.0));
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(msg)
+                    .layout(Layout::top_down(Align::Center)),
+            );
+            child.label(theme::label("STATE / EMPTY").color(theme::ACCENT));
+            child.label(RichText::new("No traffic recorded in this range").font(theme::semibold(15.0)));
+            if !matches!(w.scale, GraphScale::Hours24 | GraphScale::Week | GraphScale::Month)
+                && child.add(crate::views::primary_button("Show 24 hours")).clicked()
+            {
+                be.set_wants(|w| {
+                    w.scale = GraphScale::Hours24;
+                    w.paused_at = None;
+                });
+            }
+            return;
+        }
 
         // hover bubble
         if let Some(pos) = resp.hover_pos() {
@@ -499,7 +542,7 @@ impl GraphView {
                 }
                 let galleys: Vec<_> = lines
                     .into_iter()
-                    .map(|(t, c)| p.layout_no_wrap(t, egui::FontId::proportional(12.5), c))
+                    .map(|(t, c)| p.layout_no_wrap(t, theme::mono(12.0), c))
                     .collect();
                 let bw = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max) + 20.0;
                 let bh = galleys.iter().map(|g| g.size().y + 2.0).sum::<f32>() + 14.0;
@@ -512,9 +555,9 @@ impl GraphView {
                 let b = Rect::from_min_size(Pos2::new(bx, by), Vec2::new(bw, bh));
                 p.rect(
                     b,
-                    4,
+                    0,
                     theme::TOPBAR,
-                    Stroke::new(1.0, theme::LINE),
+                    Stroke::new(1.0, theme::LINE_2),
                     egui::StrokeKind::Inside,
                 );
                 let mut y = by + 7.0;
@@ -533,25 +576,26 @@ impl GraphView {
         let rates = be.model().current_rates();
         egui::Frame::new()
             .fill(theme::PANEL)
-            .corner_radius(4)
-            .inner_margin(8.0)
+            .stroke(Stroke::new(1.0, theme::LINE))
+            .inner_margin(10.0)
             .show(ui, |ui| {
-                ui.set_min_size(Vec2::new(ui.available_width(), 116.0));
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("ACTIVE NOW")
-                            .font(theme::condensed(12.5))
-                            .color(theme::TEXT_DIM),
-                    );
-                    ui.label(
-                        RichText::new(format!("{} apps", rates.len()))
-                            .small()
-                            .color(theme::TEXT_DIM),
-                    );
-                });
+                ui.set_min_size(Vec2::new(ui.available_width(), 110.0));
+                crate::views::panel_label(
+                    ui,
+                    "FIG.02",
+                    "Active now",
+                    Some(&format!("N={:02}", rates.len())),
+                );
                 if rates.is_empty() {
                     ui.label(
-                        RichText::new("No network activity this second.").color(theme::TEXT_DIM),
+                        RichText::new("No network activity right now")
+                            .font(theme::semibold(14.0)),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Apps appear here as soon as they send or receive data.",
+                        )
+                        .color(theme::TEXT_SOFT),
                     );
                     return;
                 }
@@ -574,7 +618,7 @@ impl GraphView {
                                             "\u{2191} {}",
                                             theme::rate(*bo as f64, bits)
                                         ))
-                                        .font(theme::condensed(12.5))
+                                        .font(theme::mono(12.5))
                                         .color(theme::OUTGOING),
                                     );
                                     ui.label(
@@ -582,7 +626,7 @@ impl GraphView {
                                             "\u{2193} {}",
                                             theme::rate(*bi as f64, bits)
                                         ))
-                                        .font(theme::condensed(12.5))
+                                        .font(theme::mono(12.5))
                                         .color(theme::INCOMING),
                                     );
                                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {

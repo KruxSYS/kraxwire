@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align, Layout, RichText, Sense, Stroke, Vec2};
 use kraxwire_core::ipc::{AskDecision, FirewallMode, Request, Rule, RuleAction};
 use kraxwire_core::model::app_file_name;
 
@@ -22,6 +22,8 @@ pub struct FirewallView {
     /// Esc cleared the selection: keep the pane empty until a row is clicked.
     selection_cleared: bool,
     remember: bool,
+    /// The pending Ask list is expanded (short windows collapse it).
+    show_pending: bool,
     /// App shown in the detail pane.
     selected: Option<String>,
     /// Row order shown last frame and where the table was: while the pointer is over the
@@ -117,16 +119,15 @@ impl FirewallView {
             return;
         };
 
-        // ---- header: status, On/Off, mode selector, description, Reset
+        // ---- header: label, status, On/Off, mode selector, Reset; the mode's description
         crate::views::card(ui, |ui| {
             ui.set_width(ui.available_width());
-            crate::views::panel_label(ui, "MOD/FW", "Firewall", None);
-            ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
+                ui.label(theme::label("MOD/FW").color(theme::ACCENT));
                 let on = state.enabled;
                 let (txt, tone) = status_badge(on, state.mode);
                 crate::views::badge(ui, txt, tone);
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 let mut v = on;
                 let r = ui
                     .add_enabled_ui(can_change, |ui| {
@@ -142,7 +143,7 @@ impl FirewallView {
                 if r.changed() {
                     self.request(FwAction::Enable(v), state.enabled, state.mode, be);
                 }
-                ui.add_space(12.0);
+                ui.add_space(8.0);
                 let modes = [
                     FirewallMode::ClickToBlock,
                     FirewallMode::AskToConnect,
@@ -164,16 +165,6 @@ impl FirewallView {
                 } else {
                     NEEDS_ADMIN
                 });
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let (title, desc) = mode_text(state.mode);
-                let text = if state.enabled {
-                    format!("{title}: {desc}")
-                } else {
-                    "The firewall is off: no app is blocked. Your rules are kept.".to_string()
-                };
-                let block_all = state.enabled && state.mode == FirewallMode::BlockAll;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .add_enabled(can_change, crate::views::tone_button("Reset", Tone::Danger))
@@ -185,106 +176,68 @@ impl FirewallView {
                     {
                         self.pending = Some(Pending::Reset);
                     }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(if block_all {
-                                    format!("\u{26a0} {text}")
-                                } else {
-                                    text
-                                })
-                                .color(if block_all {
-                                    theme::DANGER
-                                } else {
-                                    theme::TEXT_SOFT
-                                }),
+                });
+            });
+            let (title, desc) = mode_text(state.mode);
+            let text = if state.enabled {
+                format!("{title}: {desc}")
+            } else {
+                "The firewall is off: no app is blocked. Your rules are kept.".to_string()
+            };
+            let block_all = state.enabled && state.mode == FirewallMode::BlockAll;
+            let text = if block_all {
+                format!("\u{26a0} {text}")
+            } else {
+                text
+            };
+            ui.add(
+                egui::Label::new(RichText::new(&text).color(if block_all {
+                    theme::DANGER
+                } else {
+                    theme::TEXT_SOFT
+                }))
+                .truncate(),
+            )
+            .on_hover_text(&text);
+        });
+
+        // ---- pending Ask-to-connect requests (the popup is the main place to answer them)
+        if !ask.is_empty() {
+            ui.add_space(8.0);
+            let short = ui.available_height() < 420.0;
+            ui.horizontal(|ui| {
+                ui.label(theme::label("ASK / PENDING").color(theme::WARN));
+                ui.label(theme::label(format!("N={:02}", ask.len())));
+                if short {
+                    let txt = if self.show_pending { "Hide" } else { "Review" };
+                    if ui.small_button(txt).clicked() {
+                        self.show_pending = !self.show_pending;
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_enabled_ui(can_change, |ui| {
+                        crate::views::toggle(ui, &mut self.remember, "Remember my choice")
+                            .on_hover_text(
+                                "Keep the answer as a rule (otherwise it lasts until the app exits)",
                             )
-                            .wrap(),
-                        );
                     });
                 });
             });
-        });
-        // ---- pending Ask-to-connect prompts (the popup comes in M10)
-        if !ask.is_empty() {
-            ui.add_space(6.0);
-            for r in &ask {
-                card(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        theme::app_chip(ui, &r.app, 26.0);
-                        ui.vertical(|ui| {
-                            // Leave room for the buttons; long text is ellipsized.
-                            ui.set_max_width((ui.available_width() - 430.0).max(120.0));
-                            let dir = match r.direction {
-                                kraxwire_core::model::Direction::Out => "wants to connect to",
-                                kraxwire_core::model::Direction::In => "accepts a connection from",
-                            };
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(format!(
-                                        "{} {dir} {}",
-                                        theme::app_name(&r.app),
-                                        r.host.clone().unwrap_or_else(|| r.remote.clone())
-                                    ))
-                                    .font(theme::medium(14.0)),
-                                )
-                                .truncate(),
-                            );
-                            let more = if r.more_remotes.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" +{} more", r.more_remotes.len())
-                            };
-                            let detail = format!(
-                                "{} \u{00b7} {}{more} \u{00b7} {} attempt(s), blocked until you decide",
-                                r.app, r.remote, r.attempts
-                            );
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&detail).small().color(theme::TEXT_DIM),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(&detail);
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add_enabled_ui(can_change, |ui| {
-                                if ui.button("Ask later").clicked() {
-                                    be.send(Request::AnswerAsk {
-                                        ask_id: r.id,
-                                        decision: AskDecision::AskLater,
-                                        remember: false,
-                                    });
-                                }
-                                if ui
-                                    .add(egui::Button::new(
-                                        RichText::new("Block").color(theme::TEXT),
-                                    ).fill(theme::DANGER.gamma_multiply(0.6)))
-                                    .clicked()
-                                {
-                                    be.send(Request::AnswerAsk {
-                                        ask_id: r.id,
-                                        decision: AskDecision::Block,
-                                        remember: self.remember,
-                                    });
-                                }
-                                if ui
-                                    .add(egui::Button::new(
-                                        RichText::new("Allow").color(theme::BG),
-                                    ).fill(theme::ACCENT))
-                                    .clicked()
-                                {
-                                    be.send(Request::AnswerAsk {
-                                        ask_id: r.id,
-                                        decision: AskDecision::Allow,
-                                        remember: self.remember,
-                                    });
-                                }
-                                ui.checkbox(&mut self.remember, "Remember my choice");
-                            });
-                        });
-                    });
-                });
+            if !short || self.show_pending {
+                let max = if short { 2 } else { 3 };
+                for r in ask.iter().take(max) {
+                    self.pending_row(ui, be, r, can_change);
+                }
+                if ask.len() > max {
+                    ui.label(
+                        RichText::new(format!(
+                            "+{} more \u{2013} answer them in the connection popup",
+                            ask.len() - max
+                        ))
+                        .small()
+                        .color(theme::TEXT_DIM),
+                    );
+                }
             }
         }
         ui.add_space(8.0);
@@ -310,8 +263,8 @@ impl FirewallView {
         let n_active = keys.iter().filter(|k| is_active(k)).count();
         ui.horizontal(|ui| {
             let labels = [
-                format!("Active apps ({n_active})"),
-                format!("Inactive apps ({})", keys.len() - n_active),
+                format!("Active ({n_active})"),
+                format!("Inactive ({})", keys.len() - n_active),
                 format!("All apps ({})", keys.len()),
             ];
             let l: Vec<&str> = labels.iter().map(String::as_str).collect();
@@ -319,13 +272,22 @@ impl FirewallView {
                 self.list = i;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !self.search.is_empty()
+                    && ui
+                        .add(egui::Button::new("\u{2715}").frame(false))
+                        .on_hover_text("Clear search")
+                        .clicked()
+                {
+                    self.search.clear();
+                }
                 ui.add(
                     egui::TextEdit::singleline(&mut self.search)
                         .hint_text("Search apps")
-                        .desired_width(200.0),
+                        .desired_width(180.0),
                 );
             });
         });
+        ui.add_space(4.0);
         let needle = self.search.to_lowercase();
         let all_keys = keys.clone();
         keys.retain(|k| {
@@ -351,15 +313,11 @@ impl FirewallView {
             frozen,
         );
         self.shown_order = keys.clone();
-        if keys.is_empty() {
-            empty(ui, "No apps in this list.");
-        }
         let info_of = |k: &str| apps.iter().find(|a| a.path == k);
         if self.selected.as_ref().is_none_or(|s| !keys.contains(s)) && !self.selection_cleared {
             self.selected = keys.first().cloned();
         }
-        // Fixed rectangles: the table never pushes the detail pane (or the window) wider;
-        // a table wider than its share scrolls horizontally instead.
+        // Fixed rectangles: the table never pushes the detail pane (or the window) wider.
         let full = ui.available_rect_before_wrap();
         let pane_w = (full.width() * 0.36).clamp(260.0, 480.0);
         let table_rect = egui::Rect::from_min_max(
@@ -370,211 +328,333 @@ impl FirewallView {
             egui::Rect::from_min_max(egui::pos2(full.right() - pane_w, full.top()), full.max);
         self.last_table_rect = Some(table_rect);
         ui.allocate_rect(full, egui::Sense::hover());
+        let cols = Columns::fit(table_rect.width() - 20.0);
         let mut select: Option<String> = None;
-        {
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(table_rect)
-                    .layout(Layout::top_down(Align::Min)),
-                |ui| {
-                    ui.set_clip_rect(table_rect.intersect(ui.clip_rect()));
-                    egui::ScrollArea::both()
-                        .id_salt("fw-list")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            egui::Grid::new("fw-grid")
-                                .num_columns(6)
-                                .striped(true)
-                                .min_row_height(40.0)
-                                .spacing(Vec2::new(10.0, 6.0))
-                                .show(ui, |ui| {
-                                    for h in [
-                                        "",
-                                        "App",
-                                        "Traffic (24 h)",
-                                        "Connections",
-                                        "Status",
-                                        "Block",
-                                    ] {
-                                        ui.label(RichText::new(h).small().color(theme::TEXT_DIM));
-                                    }
-                                    ui.end_row();
-                                    for k in &keys {
-                                        let info = info_of(k);
-                                        let rule = rule_of.get(k.as_str()).copied();
+        let mut clear_search = false;
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(table_rect)
+                .layout(Layout::top_down(Align::Min)),
+            |ui| {
+                ui.set_clip_rect(table_rect.intersect(ui.clip_rect()));
+                // column header
+                ui.horizontal(|ui| {
+                    ui.set_height(18.0);
+                    ui.add_space(10.0);
+                    let h = |ui: &mut egui::Ui, w: f32, t: &str| {
+                        crate::views::cell(ui, w, Align::Min, |ui| {
+                            ui.label(theme::label(t).size(10.5));
+                        });
+                    };
+                    h(ui, CHIP_W, "");
+                    h(ui, cols.app, "App");
+                    if cols.traffic > 0.0 {
+                        h(ui, cols.traffic, "Traffic 24 h");
+                    }
+                    if cols.conns > 0.0 {
+                        h(ui, cols.conns, "Conn.");
+                    }
+                    h(ui, STATUS_W, "Status");
+                    h(ui, BLOCK_W, "Block");
+                });
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(table_rect.left(), ui.cursor().top()),
+                        egui::pos2(table_rect.right(), ui.cursor().top()),
+                    ],
+                    Stroke::new(1.0, theme::LINE_2),
+                );
+                if keys.is_empty() {
+                    let (title, body) = match (self.search.is_empty(), self.list) {
+                        (false, _) => (
+                            format!("No apps match \u{201c}{}\u{201d}", self.search),
+                            "Search looks at the app's path.",
+                        ),
+                        (true, 0) => (
+                            "No active apps".to_string(),
+                            "Apps appear here while they send or receive data or hold a connection.",
+                        ),
+                        (true, 1) => (
+                            "No inactive apps".to_string(),
+                            "Apps that used the network before but are quiet now appear here.",
+                        ),
+                        _ => (
+                            "No apps yet".to_string(),
+                            "Kraxwire lists every app as soon as it uses the network.",
+                        ),
+                    };
+                    let actions: &[&str] = if self.search.is_empty() {
+                        &[]
+                    } else {
+                        &["Clear search"]
+                    };
+                    if crate::views::empty_state(ui, "STATE/EMPTY", &title, body, actions)
+                        == Some(0)
+                    {
+                        clear_search = true;
+                    }
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("fw-list")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for k in &keys {
+                            let info = info_of(k);
+                            let rule = rule_of.get(k.as_str()).copied();
+                            let sel = self.selected.as_deref() == Some(k.as_str());
+                            let essential = k == "system"
+                                || state.essentials.iter().any(|e| e == k)
+                                || unblockable(k).is_some();
+                            let remotes =
+                                conn_count.get(k.as_str()).cloned().unwrap_or_default();
+                            let (bi, bo) = traffic.get(k).copied().unwrap_or((0, 0));
+                            let mut action: Option<(RuleAction, RuleAction)> = None;
+                            let resp = crate::views::list_row(
+                                ui,
+                                ui.id().with(("fw-row", k)),
+                                sel,
+                                |ui| {
+                                    crate::views::cell(ui, CHIP_W, Align::Min, |ui| {
                                         theme::app_chip(ui, k, 26.0);
+                                    });
+                                    crate::views::cell(ui, cols.app, Align::Min, |ui| {
                                         ui.vertical(|ui| {
-                                            ui.set_min_width(160.0);
-                                            let sel = self.selected.as_deref() == Some(k.as_str());
-                                            if ui
-                                                .selectable_label(
-                                                    sel,
+                                            ui.spacing_mut().item_spacing.y = 0.0;
+                                            ui.add(
+                                                egui::Label::new(
                                                     RichText::new(theme::app_name(k))
-                                                        .font(theme::medium(14.0)),
+                                                        .font(theme::semibold(14.0)),
                                                 )
-                                                .on_hover_text(k)
-                                                .clicked()
-                                            {
-                                                select = Some(k.clone());
-                                            }
-                                            match info.and_then(|i| i.publisher.clone()) {
-                                                Some(p) => {
-                                                    ui.label(
-                                                        RichText::new(p)
-                                                            .small()
-                                                            .color(theme::TEXT_DIM),
-                                                    );
-                                                }
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(k.as_str());
+                                            let (p, c) = match info.and_then(|i| i.publisher.clone()) {
+                                                Some(p) => (p, theme::TEXT_DIM),
                                                 None if k != "system" => {
-                                                    ui.label(
-                                                        RichText::new("Unsigned")
-                                                            .small()
-                                                            .color(theme::DANGER),
-                                                    );
+                                                    ("Unsigned".to_string(), theme::DANGER)
                                                 }
-                                                None => {}
-                                            }
+                                                None => (String::new(), theme::TEXT_DIM),
+                                            };
+                                            ui.add(
+                                                egui::Label::new(RichText::new(&p).small().color(c))
+                                                    .truncate(),
+                                            )
+                                            .on_hover_text(&p);
                                         });
-                                        let (bi, bo) = traffic.get(k).copied().unwrap_or((0, 0));
-                                        ui.horizontal(|ui| {
+                                    });
+                                    if cols.traffic > 0.0 {
+                                        crate::views::cell(ui, cols.traffic, Align::Min, |ui| {
                                             crate::views::in_out(
                                                 ui,
                                                 &theme::bytes(bi),
                                                 &theme::bytes(bo),
                                             );
                                         });
-                                        let remotes =
-                                            conn_count.get(k.as_str()).cloned().unwrap_or_default();
-                                        let r = ui.label(format!("{}", remotes.len()));
-                                        if !remotes.is_empty() {
-                                            r.on_hover_text(remotes.join("\n"));
-                                        }
-                                        let essential = k == "system"
-                                            || state.essentials.iter().any(|e| e == k)
-                                            || unblockable(k).is_some();
-                                        // Fixed width, so the IN/OUT switches stay where they
-                                        // are when a status gets longer ("Allowed" →
-                                        // "Outgoing blocked"); found on the VM, where the switch
-                                        // column jumped right after a click.
-                                        let status =
-                                            status_text(rule, state.enabled, state.mode, essential);
-                                        ui.allocate_ui_with_layout(
-                                            Vec2::new(STATUS_W, 20.0),
-                                            Layout::left_to_right(Align::Center),
-                                            |ui| {
-                                                ui.set_min_width(STATUS_W);
-                                                ui.add(egui::Label::new(status).truncate());
-                                            },
-                                        );
-                                        ui.horizontal(|ui| {
-                                            let why = unblockable(k);
-                                            for (label, inbound) in [("IN", true), ("OUT", false)] {
-                                                let blocked = rule.is_some_and(|r| {
-                                                    (if inbound { r.inbound } else { r.outbound })
-                                                        == RuleAction::Block
-                                                });
-                                                let resp = block_switch(
-                                                    ui,
-                                                    label,
-                                                    blocked,
-                                                    can_change && why.is_none(),
-                                                );
-                                                let resp = match why {
-                                                    Some(w) => resp.on_hover_text(w),
-                                                    None => resp.on_hover_text(if blocked {
-                                                        format!(
-                                                            "Unblock {} connections",
-                                                            if inbound {
-                                                                "incoming"
-                                                            } else {
-                                                                "outgoing"
-                                                            }
-                                                        )
-                                                    } else {
-                                                        format!(
-                                                            "Block {} connections",
-                                                            if inbound {
-                                                                "incoming"
-                                                            } else {
-                                                                "outgoing"
-                                                            }
-                                                        )
-                                                    }),
-                                                };
-                                                if resp.clicked() {
-                                                    let cur_in = rule
-                                                        .map(|r| r.inbound)
-                                                        .unwrap_or(RuleAction::Default);
-                                                    let cur_out = rule
-                                                        .map(|r| r.outbound)
-                                                        .unwrap_or(RuleAction::Default);
-                                                    let flip = |a: RuleAction| {
-                                                        if a == RuleAction::Block {
-                                                            RuleAction::Default
-                                                        } else {
-                                                            RuleAction::Block
-                                                        }
-                                                    };
-                                                    let (ni, no) = if inbound {
-                                                        (flip(cur_in), cur_out)
-                                                    } else {
-                                                        (cur_in, flip(cur_out))
-                                                    };
-                                                    if ni == RuleAction::Default
-                                                        && no == RuleAction::Default
-                                                        && rule.is_some()
-                                                    {
-                                                        be.send(Request::RemoveRule {
-                                                            app: k.clone(),
-                                                        });
-                                                    } else {
-                                                        be.send(Request::SetRule {
-                                                            app: k.clone(),
-                                                            inbound: ni,
-                                                            outbound: no,
-                                                        });
-                                                    }
-                                                }
+                                    }
+                                    if cols.conns > 0.0 {
+                                        crate::views::cell(ui, cols.conns, Align::Min, |ui| {
+                                            let r = ui.label(
+                                                RichText::new(format!("{}", remotes.len()))
+                                                    .font(theme::mono(12.5)),
+                                            );
+                                            if !remotes.is_empty() {
+                                                r.on_hover_text(remotes.join("\n"));
                                             }
                                         });
-                                        ui.end_row();
                                     }
-                                });
-                        });
-                },
-            );
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(pane_rect)
-                    .layout(Layout::top_down(Align::Min)),
-                |ui| {
-                    ui.set_clip_rect(pane_rect.intersect(ui.clip_rect()));
-                    if let Some(k) = self.selected.clone() {
-                        let my_conns: Vec<_> =
-                            conns.iter().filter(|c| c.app == k).cloned().collect();
-                        detail_pane(
-                            ui,
-                            &k,
-                            info_of(&k),
-                            rule_of.get(k.as_str()).copied(),
-                            traffic.get(&k).copied().unwrap_or((0, 0)),
-                            &my_conns,
-                        );
-                    } else {
-                        crate::views::empty_state(
-                            ui,
-                            "APP / NONE",
-                            "No app selected",
-                            "Select an app in the list to see its details and connections.",
-                            &[],
-                        );
-                    }
-                },
-            );
-        }
+                                    // Fixed width, so the IN/OUT switches stay where they are
+                                    // when a status gets longer ("Allowed" → "Outgoing
+                                    // blocked"); found on the VM, where the switch column
+                                    // jumped right after a click.
+                                    crate::views::cell(ui, STATUS_W, Align::Min, |ui| {
+                                        let (word, tone, full) =
+                                            status_text(rule, state.enabled, state.mode, essential);
+                                        crate::views::badge(ui, word, tone).on_hover_text(full);
+                                    });
+                                    crate::views::cell(ui, BLOCK_W, Align::Min, |ui| {
+                                        let why = unblockable(k);
+                                        for (label, inbound) in [("IN", true), ("OUT", false)] {
+                                            let blocked = rule.is_some_and(|r| {
+                                                (if inbound { r.inbound } else { r.outbound })
+                                                    == RuleAction::Block
+                                            });
+                                            let dir = if inbound { "incoming" } else { "outgoing" };
+                                            let resp = block_switch(
+                                                ui,
+                                                label,
+                                                blocked,
+                                                can_change && why.is_none(),
+                                            );
+                                            let resp = match why {
+                                                Some(w) => resp.on_hover_text(w),
+                                                None if !can_change => resp.on_hover_text(NEEDS_ADMIN),
+                                                None => resp.on_hover_text(if blocked {
+                                                    format!("Unblock {dir} connections")
+                                                } else {
+                                                    format!("Block {dir} connections")
+                                                }),
+                                            };
+                                            if resp.clicked() {
+                                                let cur_in = rule
+                                                    .map(|r| r.inbound)
+                                                    .unwrap_or(RuleAction::Default);
+                                                let cur_out = rule
+                                                    .map(|r| r.outbound)
+                                                    .unwrap_or(RuleAction::Default);
+                                                let flip = |a: RuleAction| {
+                                                    if a == RuleAction::Block {
+                                                        RuleAction::Default
+                                                    } else {
+                                                        RuleAction::Block
+                                                    }
+                                                };
+                                                action = Some(if inbound {
+                                                    (flip(cur_in), cur_out)
+                                                } else {
+                                                    (cur_in, flip(cur_out))
+                                                });
+                                            }
+                                        }
+                                    });
+                                },
+                            );
+                            if resp.clicked() {
+                                select = Some(k.clone());
+                            }
+                            if let Some((ni, no)) = action {
+                                if ni == RuleAction::Default
+                                    && no == RuleAction::Default
+                                    && rule.is_some()
+                                {
+                                    be.send(Request::RemoveRule { app: k.clone() });
+                                } else {
+                                    be.send(Request::SetRule {
+                                        app: k.clone(),
+                                        inbound: ni,
+                                        outbound: no,
+                                    });
+                                }
+                            }
+                        }
+                    });
+            },
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(pane_rect)
+                .layout(Layout::top_down(Align::Min)),
+            |ui| {
+                ui.set_clip_rect(pane_rect.intersect(ui.clip_rect()));
+                if let Some(k) = self.selected.clone() {
+                    let my_conns: Vec<_> = conns.iter().filter(|c| c.app == k).cloned().collect();
+                    detail_pane(
+                        ui,
+                        &k,
+                        info_of(&k),
+                        rule_of.get(k.as_str()).copied(),
+                        traffic.get(&k).copied().unwrap_or((0, 0)),
+                        &my_conns,
+                    );
+                } else {
+                    crate::views::empty_state(
+                        ui,
+                        "APP / NONE",
+                        "No app selected",
+                        "Select an app in the list to see its details and connections.",
+                        &[],
+                    );
+                }
+            },
+        );
         if let Some(k) = select {
             self.selected = Some(k);
             self.selection_cleared = false;
+        }
+        if clear_search {
+            self.search.clear();
+        }
+    }
+
+    /// One pending Ask request: app, destination and the answers. Allow and Block carry equal
+    /// weight (both outlined, neither filled); "Ask later" is secondary.
+    fn pending_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        be: &Backend,
+        r: &kraxwire_core::ask::AskRequest,
+        can_change: bool,
+    ) {
+        let dir = match r.direction {
+            kraxwire_core::model::Direction::Out => "wants to connect to",
+            kraxwire_core::model::Direction::In => "accepts a connection from",
+        };
+        let more = if r.more_remotes.is_empty() {
+            String::new()
+        } else {
+            format!(" +{} more", r.more_remotes.len())
+        };
+        let detail = format!(
+            "{} \u{00b7} {}{more} \u{00b7} {} attempt(s), blocked until you decide",
+            r.app, r.remote, r.attempts
+        );
+        let mut decision = None;
+        crate::views::list_row(ui, ui.id().with(("ask-row", r.id)), false, |ui| {
+            theme::app_chip(ui, &r.app, 26.0);
+            let room = (ui.available_width() - 260.0).max(120.0);
+            crate::views::cell(ui, room, Align::Min, |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let head = format!(
+                        "{} {dir} {}",
+                        theme::app_name(&r.app),
+                        r.host.clone().unwrap_or_else(|| r.remote.clone())
+                    );
+                    ui.add(
+                        egui::Label::new(RichText::new(&head).font(theme::semibold(14.0)))
+                            .truncate(),
+                    )
+                    .on_hover_text(&head);
+                    ui.add(
+                        egui::Label::new(RichText::new(&detail).small().color(theme::TEXT_DIM))
+                            .truncate(),
+                    )
+                    .on_hover_text(&detail);
+                });
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_enabled_ui(can_change, |ui| {
+                    if ui
+                        .add(egui::Button::new("Ask later").frame(false))
+                        .on_hover_text("Keep it blocked and ask again in 10 minutes")
+                        .clicked()
+                    {
+                        decision = Some(AskDecision::AskLater);
+                    }
+                    let sz = Vec2::new(70.0, 26.0);
+                    if ui
+                        .add(crate::views::tone_button("Block", Tone::Danger).min_size(sz))
+                        .clicked()
+                    {
+                        decision = Some(AskDecision::Block);
+                    }
+                    if ui
+                        .add(crate::views::tone_button("Allow", Tone::Ok).min_size(sz))
+                        .clicked()
+                    {
+                        decision = Some(AskDecision::Allow);
+                    }
+                })
+                .response
+                .on_disabled_hover_text(NEEDS_ADMIN);
+            });
+        });
+        if let Some(d) = decision {
+            be.send(Request::AnswerAsk {
+                ask_id: r.id,
+                decision: d,
+                remember: self.remember && d != AskDecision::AskLater,
+            });
         }
     }
 
@@ -763,12 +843,19 @@ fn detail_pane(
     card(ui, |ui| {
         ui.set_min_size(Vec2::new(
             ui.available_width(),
-            ui.available_height() - 20.0,
+            ui.available_height() - 24.0,
         ));
+        crate::views::panel_label(ui, "APP /", "Details", None);
+        ui.add_space(2.0);
         ui.horizontal(|ui| {
             theme::app_chip(ui, key, 40.0);
             ui.vertical(|ui| {
-                ui.label(RichText::new(theme::app_name(key)).font(theme::heading(18.0)));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(theme::app_name(key)).font(theme::semibold(18.0)),
+                    )
+                    .truncate(),
+                );
                 match info.and_then(|i| i.publisher.clone()) {
                     Some(p) => {
                         ui.label(RichText::new(p).small().color(theme::TEXT_DIM));
@@ -824,11 +911,10 @@ fn detail_pane(
         };
         row(ui, "Rule", &rule_text, false);
         ui.add_space(8.0);
-        ui.label(
-            RichText::new(format!("CONNECTIONS ({})", conns.len()))
-                .font(theme::condensed(12.5))
-                .color(theme::TEXT_DIM),
-        );
+        ui.horizontal(|ui| {
+            ui.label(theme::label("Connections"));
+            ui.label(theme::label(format!("N={:02}", conns.len())).color(theme::ACCENT));
+        });
         if conns.is_empty() {
             ui.label(
                 RichText::new("No open connections.")
@@ -847,7 +933,8 @@ fn detail_pane(
                     .show(ui, |ui| {
                         for c in conns {
                             ui.label(
-                                RichText::new(format!("{:?}", c.proto).to_uppercase()).small(),
+                                RichText::new(format!("{:?}", c.proto).to_uppercase())
+                                    .font(theme::mono(11.5)),
                             );
                             ui.label(
                                 RichText::new(if c.remote.is_empty() {
@@ -855,7 +942,7 @@ fn detail_pane(
                                 } else {
                                     c.remote.clone()
                                 })
-                                .small(),
+                                .font(theme::mono(11.5)),
                             );
                             ui.label(RichText::new(&c.state).small().color(theme::TEXT_DIM));
                             ui.end_row();
@@ -865,48 +952,88 @@ fn detail_pane(
     });
 }
 
-/// Width of the Status column (fits "Allowed (firewall off)"; longer texts are ellipsized
-/// with the full text on hover).
-const STATUS_W: f32 = 150.0;
+/// Width of the Status column: fits the longest badge ("BLOCKED OUT"); the full status
+/// ("Outgoing blocked (until it exits)") is the badge's tooltip.
+const STATUS_W: f32 = 140.0;
+/// The IN/OUT switches.
+const BLOCK_W: f32 = 104.0;
+const CHIP_W: f32 = 30.0;
 
+/// Widths of the optional table columns for the space available: App gets at least
+/// `APP_MIN`; Traffic and then Connections are dropped when there is no room (both are in the
+/// detail pane too), so nothing is clipped at the minimum window size.
+#[derive(Debug, PartialEq)]
+struct Columns {
+    app: f32,
+    traffic: f32,
+    conns: f32,
+}
+
+const APP_MIN: f32 = 150.0;
+const TRAFFIC_W: f32 = 170.0;
+const CONNS_W: f32 = 52.0;
+
+impl Columns {
+    fn fit(width: f32) -> Columns {
+        // cells are separated by the row's item spacing (8)
+        let fixed = CHIP_W + STATUS_W + BLOCK_W + 4.0 * 8.0;
+        let mut rest = (width - fixed).max(APP_MIN);
+        let mut traffic = 0.0;
+        let mut conns = 0.0;
+        if rest - TRAFFIC_W - 8.0 >= APP_MIN {
+            traffic = TRAFFIC_W;
+            rest -= TRAFFIC_W + 8.0;
+            if rest - CONNS_W - 8.0 >= APP_MIN {
+                conns = CONNS_W;
+                rest -= CONNS_W + 8.0;
+            }
+        }
+        Columns {
+            app: rest.min(320.0),
+            traffic,
+            conns,
+        }
+    }
+}
+
+/// Status badge for an app row: short word, tone, and the full text for the tooltip (same
+/// wording as before the restyle).
 fn status_text(
     rule: Option<&Rule>,
     enabled: bool,
     mode: FirewallMode,
     essential: bool,
-) -> RichText {
+) -> (&'static str, Tone, String) {
     let (inb, outb) = rule
         .map(|r| (r.inbound, r.outbound))
         .unwrap_or((RuleAction::Default, RuleAction::Default));
-    let (t, c): (String, Color32) = if !enabled {
-        ("Allowed (firewall off)".into(), theme::TEXT_DIM)
+    let (word, tone, full) = if !enabled {
+        ("Off", Tone::Muted, "Allowed (firewall off)")
     } else if essential {
-        ("Allowed (essential)".into(), theme::OK)
+        ("Essential", Tone::Ok, "Allowed (essential)")
     } else if mode == FirewallMode::BlockAll {
-        ("Blocked (Block All)".into(), theme::DANGER)
+        ("Blocked", Tone::Danger, "Blocked (Block All)")
     } else if inb == RuleAction::Block && outb == RuleAction::Block {
-        ("Blocked".into(), theme::DANGER)
+        ("Blocked", Tone::Danger, "Blocked")
     } else if outb == RuleAction::Block {
-        ("Outgoing blocked".into(), theme::DANGER)
+        ("Blocked out", Tone::Danger, "Outgoing blocked")
     } else if inb == RuleAction::Block {
-        ("Incoming blocked".into(), theme::DANGER)
+        ("Blocked in", Tone::Danger, "Incoming blocked")
     } else if mode == FirewallMode::AskToConnect && rule.is_none() {
-        ("Ask".into(), theme::WARN)
+        ("Ask", Tone::Warn, "Ask")
     } else {
-        ("Allowed".into(), theme::OK)
+        ("Allowed", Tone::Ok, "Allowed")
     };
-    let mut s = t;
-    if let Some(r) = rule {
-        if r.temporary {
-            s.push_str(" (until it exits)");
-        }
+    let mut s = full.to_string();
+    if rule.is_some_and(|r| r.temporary) {
+        s.push_str(" (until it exits)");
     }
-    RichText::new(s).color(c)
+    (word, tone, s)
 }
 
-/// Pill switch: red when blocked.
+/// Square IN/OUT switch: danger fill when blocked, outlined when allowed; hover and focus.
 fn block_switch(ui: &mut egui::Ui, label: &str, blocked: bool, enabled: bool) -> egui::Response {
-    let size = Vec2::new(46.0, 22.0);
+    let size = Vec2::new(46.0, 24.0);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -918,34 +1045,36 @@ fn block_switch(ui: &mut egui::Ui, label: &str, blocked: bool, enabled: bool) ->
     } else {
         resp.on_hover_cursor(egui::CursorIcon::NotAllowed)
     };
-    let fill = if blocked {
-        theme::DANGER
-    } else if resp.hovered() && enabled {
-        theme::PANEL_HI.gamma_multiply(1.4)
+    let hovered = resp.hovered() && enabled;
+    let (fill, stroke, text) = if blocked {
+        (
+            theme::DANGER,
+            theme::DANGER,
+            theme::ON_DANGER,
+        )
     } else {
-        theme::PANEL_HI
+        (
+            theme::CONTROL,
+            if hovered { theme::ACCENT } else { theme::LINE_2 },
+            if hovered { theme::TEXT } else { theme::TEXT_DIM },
+        )
     };
     let p = ui.painter();
     p.rect(
         rect,
-        11,
-        fill,
-        Stroke::new(1.0, if blocked { theme::DANGER } else { theme::LINE }),
+        egui::CornerRadius::same(theme::RADIUS),
+        if enabled { fill } else { fill.gamma_multiply(0.5) },
+        Stroke::new(1.0, if enabled { stroke } else { theme::LINE }),
         egui::StrokeKind::Inside,
     );
     p.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         label,
-        theme::condensed(12.0),
-        if !enabled {
-            theme::TEXT_DIM.gamma_multiply(0.6)
-        } else if blocked {
-            theme::TEXT
-        } else {
-            theme::TEXT_DIM
-        },
+        theme::mono_strong(11.5),
+        if enabled { text } else { theme::TEXT_DIM.gamma_multiply(0.6) },
     );
+    theme::focus_ring(ui, &resp);
     // With Sense::hover a disabled switch never reports a click.
     resp
 }
@@ -980,6 +1109,37 @@ mod tests {
         assert_eq!(status_badge(true, AskToConnect), ("Firewall on", Tone::Ok));
         assert_eq!(status_badge(true, BlockAll), ("Block all", Tone::Danger));
         assert_eq!(status_badge(false, BlockAll), ("Firewall off", Tone::Muted));
+    }
+
+    #[test]
+    fn columns_fit_without_clipping_and_drop_optional_ones_first() {
+        // 900×560 window: the table gets about 540 px
+        let c = Columns::fit(530.0);
+        assert_eq!((c.traffic, c.conns), (0.0, 0.0), "{c:?}");
+        assert!(c.app >= APP_MIN);
+        // 1280×800: all columns
+        let c = Columns::fit(780.0);
+        assert!(c.traffic > 0.0 && c.conns > 0.0, "{c:?}");
+        // in between: traffic first
+        let c = Columns::fit(660.0);
+        assert!(c.traffic > 0.0 && c.conns == 0.0, "{c:?}");
+        // the row never needs more than the width it was given (once App has its minimum)
+        for w in [520.0f32, 600.0, 700.0, 900.0, 1400.0] {
+            let c = Columns::fit(w);
+            let used = CHIP_W + c.app + c.traffic + c.conns + STATUS_W + BLOCK_W
+                + 8.0 * (4.0 + (c.traffic > 0.0) as u8 as f32 + (c.conns > 0.0) as u8 as f32);
+            assert!(used <= w.max(APP_MIN + CHIP_W + STATUS_W + BLOCK_W + 32.0) + 0.5, "{w}: {c:?}");
+        }
+    }
+
+    #[test]
+    fn status_badges_keep_the_old_wording_as_tooltip() {
+        use FirewallMode::*;
+        assert_eq!(status_text(None, true, ClickToBlock, false).0, "Allowed");
+        assert_eq!(status_text(None, false, ClickToBlock, false).2, "Allowed (firewall off)");
+        assert_eq!(status_text(None, true, AskToConnect, false).1, Tone::Warn);
+        assert_eq!(status_text(None, true, BlockAll, false).2, "Blocked (Block All)");
+        assert_eq!(status_text(None, true, BlockAll, true).0, "Essential");
     }
 
     #[test]
