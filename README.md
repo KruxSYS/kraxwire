@@ -4,13 +4,18 @@
 real-time traffic graph, usage history, alerts and a per-app firewall with Click to block,
 Ask to connect and Block all modes. Driverless: it uses ETW, IP Helper and the WFP user-mode API only.
 
-**Status:** 1.1.0 (stable). The product (service, GUI, kraxctl) is verified end-to-end on a real Windows VM.
-1.1.0 ships it as one installer exe (`Kraxwire-<ver>-setup.exe`) with a single-exe updater
-(`kraxwire-update.exe`), next to the website and release server. Verified on the Windows 11 VM:
-upgrade from a 1.0.1 install.ps1 installation (rules, data and logon task kept), both wizards, an
-update 1.1.0 → 1.1.1 through the daily SYSTEM task, the wrong-SHA and locked-file failure paths
-(nothing changed), and uninstall with and without `/PURGE` (0 WFP filters left). Not done in this
-repo's run: publishing 1.1.0 to the live site, which waits for the operator (see Releases).
+**Status:** 1.1.1 (stable). The product (service, GUI, kraxctl) is verified end-to-end on a real Windows VM.
+Since 1.1.0 it ships as one installer exe (`Kraxwire-<ver>-setup.exe`) with a single-exe updater
+(`kraxwire-update.exe`), next to the website and release server. 1.1.1 fixes Ask to connect
+prompting for System (PID 4) on every connection: System is always allowed in Ask to connect and
+Block all (its WFP permit matches the app id WFP reports for PID 4, UTF-16 "System"), drops for
+System, an essential app or Kraxwire itself never prompt or raise an Ask alert, and `system` rules
+left by answering such a prompt are removed when the service starts. Verified on the Windows 11
+VM: reproduced on 1.1.0, then after an update to 1.1.1 through `kraxwire-update.exe` no System
+prompt or alert in ~16 min of SMB traffic in Ask to connect, SMB working in Block all, and a new
+app still prompting once. 1.1.0 verification: upgrade from a 1.0.1 install.ps1 installation, both
+wizards, the daily update task, the failure paths and uninstall (0 WFP filters left).
+Publishing 1.1.1 to the live site waits for the operator to apply the 1.1.1 stack (see Releases).
 Plans and progress live outside the repo, in the pipeline notes (`.pipeline/plan.md`, `progress.md`).
 
 ## Layout
@@ -91,19 +96,29 @@ volume (releases.json, the `updates/<channel>/<arch>.json` manifests, `downloads
 without one is refused, and since 1.1.0 the `x64-setup` package must be the setup.exe. Tags:
 `v<version>` on the release commit.
 
-**Publishing 1.1.0 to the live site (after the operator has applied the 1.1.0 stack):**
+**Publishing 1.1.1 to the live site (after the operator has applied the 1.1.1 stack; 1.1.0 is
+already live):**
 
 ```sh
-scripts/publish-release.sh 1.1.0 --live          # x64-setup → setup.exe, x64 → portable.zip
-# optional: backfill 1.0.1 (only ever published to staging) from its tag, only if it rebuilds
-# byte-identically to the published hashes
+scripts/publish-release.sh 1.1.1 --live          # x64-setup → setup.exe, x64 → portable.zip
+scripts/staging-battery.sh <live-url> 1.1.1 1.1.0 1.0.0
+```
+
+Staging a release first: `service_stage`, then `docker volume ls` for the stage volume
+(`stage-kraxwire_kraxwire-releases`), `scripts/publish-release.sh <ver> --volume <that volume>` and
+`scripts/staging-battery.sh http://dind:<port> <ver> <older...>`.
+
+**Backfilling 1.0.1** (only ever published to staging) from its tag, only if it rebuilds
+byte-identically to the published hashes:
+
+```sh
 git worktree add /work/kraxwire-v101 v1.0.1 && (cd /work/kraxwire-v101 && CARGO_TARGET_DIR=/work/kraxwire-v101-target scripts/release.sh)
 sha256sum /work/kraxwire-v101/dist/Kraxwire-1.0.1-*.zip   # must be d1e415f9… (setup.zip) and 7bb8b5e6… (portable.zip)
 scripts/publish-release.sh 1.0.1 --live --dist-dir /work/kraxwire-v101/dist
 git worktree remove --force /work/kraxwire-v101 && rm -rf /work/kraxwire-v101-target
 ```
 
-Publishing 1.1.0 switches `arch=x64-setup` to the exe at once: from then on a 1.0.x
+Publishing 1.1.0 switched `arch=x64-setup` to the exe at once: from then on a 1.0.x
 `kraxwire-update.ps1` stops with an error and changes nothing (it never completed against this
 server anyway, see below); 1.0.x
 machines upgrade by running the 1.1.0 setup once by hand.

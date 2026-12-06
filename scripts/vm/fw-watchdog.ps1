@@ -17,8 +17,10 @@ $log = Join-Path $Dir "fw-watchdog.log"
 function Log($m) { "$(Get-Date -Format o) [$PID] $m" | Add-Content $log }
 
 Log "armed for $Seconds s (flag $Flag)"
-$deadline = (Get-Date).AddSeconds($Seconds)
-while ((Get-Date) -lt $deadline) {
+# Monotonic: the VM's wall clock can jump by hours (time sync after resume), which would push
+# a Get-Date deadline far out and leave the firewall in the test mode.
+$sw = [Diagnostics.Stopwatch]::StartNew()
+while ($sw.Elapsed.TotalSeconds -lt $Seconds) {
     if (-not (Test-Path $Flag)) { Log "flag removed: test finished, disarmed"; exit 0 }
     Start-Sleep -Milliseconds 500
 }
