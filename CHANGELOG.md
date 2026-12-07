@@ -2,6 +2,19 @@
 
 All notable changes to Kraxwire. The format follows Keep a Changelog; versions are semantic.
 
+## [1.4.1] - 2026-12-07
+
+### Changed
+
+- **Inspector connection history:** click a column header to sort by it (click again to
+  reverse; text columns start A→Z, numbers and times largest/newest first). A **Total** column
+  was added, and the default order is by total.
+
+### Fixed
+
+- The Inspector's tables were cut off in a narrow window; they now scroll sideways inside their
+  panels.
+
 ## [1.4.0] - 2026-12-07
 
 An Inspector for tracing one app's connections, an app table under the graph, and live rates in

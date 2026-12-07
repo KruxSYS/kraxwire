@@ -3,8 +3,8 @@
 //! auto-scale and the list of apps with their current rates.
 
 use eframe::egui::{self, Align, Align2, Layout, Pos2, Rect, RichText, Sense, Shape, Stroke, Vec2};
-use kraxwire_core::netclass::NetFilter;
 use kraxwire_core::aggregate::{GraphFilter, GraphScale, UsageGroup};
+use kraxwire_core::netclass::NetFilter;
 use kraxwire_core::traffic_type::TrafficType;
 
 use crate::backend::{now_s, Backend};
@@ -190,7 +190,10 @@ impl GraphView {
                     .show(ui, |ui| {
                         let total: u64 = entries.iter().map(|e| e.bytes_in + e.bytes_out).sum();
                         let all_on = selected_key.is_none() && net == NetFilter::Both;
-                        if self.filter_row(ui, None, all_label, total, all_on).clicked() {
+                        if self
+                            .filter_row(ui, None, all_label, total, all_on)
+                            .clicked()
+                        {
                             be.set_wants(|w| w.filter = GraphFilter::default());
                         }
                         // 1.3.1: internet vs local network, above the per-protocol rows.
@@ -218,7 +221,8 @@ impl GraphView {
                             };
                             let on = selected_key.as_deref() == Some(e.key.as_str());
                             let chip = (w.side == UsageGroup::App).then_some(e.key.as_str());
-                            let resp = self.filter_row(ui, chip, &label, e.bytes_in + e.bytes_out, on);
+                            let resp =
+                                self.filter_row(ui, chip, &label, e.bytes_in + e.bytes_out, on);
                             if w.side == UsageGroup::App {
                                 if resp.double_clicked() {
                                     be.inspect(&e.key);
@@ -289,7 +293,6 @@ impl GraphView {
                 });
             });
         })
-        
     }
 
     fn canvas(

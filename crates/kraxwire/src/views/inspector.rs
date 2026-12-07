@@ -22,8 +22,82 @@ const SPANS: [(i64, &str); 5] = [
     (0, "ALL"),
 ];
 
-#[derive(Default)]
-pub struct InspectorView;
+/// History table columns (sortable by clicking the header, 1.4.1).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Col {
+    Host,
+    Address,
+    Port,
+    Type,
+    First,
+    Last,
+    Active,
+    Down,
+    Up,
+    Total,
+}
+
+const COLS: [(Col, &str); 10] = [
+    (Col::Host, "REMOTE HOST"),
+    (Col::Address, "ADDRESS"),
+    (Col::Port, "PORT"),
+    (Col::Type, "TYPE"),
+    (Col::First, "FIRST SEEN"),
+    (Col::Last, "LAST SEEN"),
+    (Col::Active, "ACTIVE"),
+    (Col::Down, "DOWNLOADED"),
+    (Col::Up, "UPLOADED"),
+    (Col::Total, "TOTAL"),
+];
+
+pub struct InspectorView {
+    /// History sort column and direction (descending first for numbers and times).
+    sort: (Col, bool),
+}
+
+impl Default for InspectorView {
+    fn default() -> Self {
+        InspectorView {
+            sort: (Col::Total, true),
+        }
+    }
+}
+
+fn sort_peers(peers: &mut [AppPeer], (col, desc): (Col, bool)) {
+    peers.sort_by(|a, b| {
+        let o = match col {
+            Col::Host => a
+                .label
+                .as_deref()
+                .unwrap_or("")
+                .to_lowercase()
+                .cmp(&b.label.as_deref().unwrap_or("").to_lowercase()),
+            Col::Address => a
+                .host
+                .parse::<std::net::IpAddr>()
+                .ok()
+                .cmp(&b.host.parse::<std::net::IpAddr>().ok())
+                .then_with(|| a.host.cmp(&b.host)),
+            Col::Port => a
+                .rport
+                .cmp(&b.rport)
+                .then_with(|| proto(a.proto).cmp(proto(b.proto))),
+            Col::Type => classify(a.proto, a.rport)
+                .name()
+                .cmp(classify(b.proto, b.rport).name()),
+            Col::First => a.first.cmp(&b.first),
+            Col::Last => a.last.cmp(&b.last),
+            Col::Active => a.active_s.cmp(&b.active_s),
+            Col::Down => a.bytes_in.cmp(&b.bytes_in),
+            Col::Up => a.bytes_out.cmp(&b.bytes_out),
+            Col::Total => (a.bytes_in + a.bytes_out).cmp(&(b.bytes_in + b.bytes_out)),
+        };
+        let o = if desc { o.reverse() } else { o };
+        // Stable tie-break so equal rows do not jump between refreshes.
+        o.then_with(|| a.host.cmp(&b.host))
+            .then_with(|| a.rport.cmp(&b.rport))
+    });
+}
 
 /// "2h 05m", "3m 00s", "45s".
 pub fn duration(s: i64) -> String {
@@ -62,7 +136,10 @@ fn panel(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
         .stroke(Stroke::new(1.0, theme::LINE))
         .inner_margin(10.0)
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            // Frame stroke included, so the panel never pokes past its column.
+            let w = (ui.available_width() - 2.0).max(0.0);
+            ui.set_width(w);
+            ui.set_max_width(w);
             add(ui)
         });
 }
@@ -78,10 +155,16 @@ impl InspectorView {
                 .map(|a| (a.path.clone(), a.name.clone()))
                 .collect();
             apps.sort_by_key(|(_, n)| n.to_lowercase());
-            let loaded = w.inspect.as_ref().is_some_and(|a| {
-                m.inspect_for.as_ref() == Some(&(a.clone(), w.inspect_span))
-            });
-            (apps, m.inspect_peers.clone(), m.inspect_conns.clone(), loaded)
+            let loaded = w
+                .inspect
+                .as_ref()
+                .is_some_and(|a| m.inspect_for.as_ref() == Some(&(a.clone(), w.inspect_span)));
+            (
+                apps,
+                m.inspect_peers.clone(),
+                m.inspect_conns.clone(),
+                loaded,
+            )
         };
 
         // ---- toolbar: app picker (left), history span (right)
@@ -161,7 +244,11 @@ impl InspectorView {
                 ui.spacing_mut().item_spacing.x = 22.0;
                 let stat = |ui: &mut egui::Ui, k: &str, v: String| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(k).font(theme::mono(10.5)).color(theme::TEXT_DIM));
+                        ui.label(
+                            RichText::new(k)
+                                .font(theme::mono(10.5))
+                                .color(theme::TEXT_DIM),
+                        );
                         ui.label(mono(v).color(theme::TEXT));
                     });
                 };
@@ -179,8 +266,16 @@ impl InspectorView {
                         .to_string(),
                 );
                 stat(ui, "LONGEST ACTIVE", duration(active));
-                stat(ui, "FIRST SEEN", first.map(theme::date_time).unwrap_or("\u{2013}".into()));
-                stat(ui, "LAST SEEN", last.map(theme::date_time).unwrap_or("\u{2013}".into()));
+                stat(
+                    ui,
+                    "FIRST SEEN",
+                    first.map(theme::date_time).unwrap_or("\u{2013}".into()),
+                );
+                stat(
+                    ui,
+                    "LAST SEEN",
+                    last.map(theme::date_time).unwrap_or("\u{2013}".into()),
+                );
                 stat(ui, "LIVE CONNECTIONS", live.len().to_string());
                 stat(ui, "OPEN PORTS", open.len().to_string());
             });
@@ -205,20 +300,34 @@ impl InspectorView {
                                     Some(&format!("N={:02}", open.len())),
                                 );
                                 if open.is_empty() {
-                                    ui.label(RichText::new("No listening ports").color(theme::TEXT_SOFT));
+                                    ui.label(
+                                        RichText::new("No listening ports").color(theme::TEXT_SOFT),
+                                    );
                                 }
-                                egui::Grid::new("insp-open").striped(true).show(ui, |ui| {
-                                    for c in &open {
-                                        ui.label(mono(proto(c.proto)));
-                                        ui.label(mono(c.local.clone()));
-                                        ui.label(
-                                            mono(if c.state.is_empty() { "bound" } else { "listening" })
-                                                .color(theme::TEXT_DIM),
-                                        );
-                                        ui.label(mono(format!("PID {}", c.pid)).color(theme::TEXT_DIM));
-                                        ui.end_row();
-                                    }
-                                });
+                                egui::ScrollArea::horizontal()
+                                    .id_salt("insp-open-h")
+                                    .max_width(ui.available_width())
+                                    .show(ui, |ui| {
+                                        egui::Grid::new("insp-open").striped(true).show(ui, |ui| {
+                                            for c in &open {
+                                                ui.label(mono(proto(c.proto)));
+                                                ui.label(mono(c.local.clone()));
+                                                ui.label(
+                                                    mono(if c.state.is_empty() {
+                                                        "bound"
+                                                    } else {
+                                                        "listening"
+                                                    })
+                                                    .color(theme::TEXT_DIM),
+                                                );
+                                                ui.label(
+                                                    mono(format!("PID {}", c.pid))
+                                                        .color(theme::TEXT_DIM),
+                                                );
+                                                ui.end_row();
+                                            }
+                                        })
+                                    });
                             });
                         },
                     );
@@ -235,18 +344,30 @@ impl InspectorView {
                                     Some(&format!("N={:02}", live.len())),
                                 );
                                 if live.is_empty() {
-                                    ui.label(RichText::new("No open connections right now").color(theme::TEXT_SOFT));
+                                    ui.label(
+                                        RichText::new("No open connections right now")
+                                            .color(theme::TEXT_SOFT),
+                                    );
                                 }
-                                egui::Grid::new("insp-live").striped(true).show(ui, |ui| {
-                                    for c in &live {
-                                        ui.label(mono(proto(c.proto)));
-                                        ui.label(mono(c.local.clone()).color(theme::TEXT_DIM));
-                                        ui.label(mono("\u{2192}").color(theme::TEXT_DIM));
-                                        ui.label(mono(c.remote.clone()));
-                                        ui.label(mono(c.state.clone()).color(theme::TEXT_DIM));
-                                        ui.end_row();
-                                    }
-                                });
+                                egui::ScrollArea::horizontal()
+                                    .id_salt("insp-live-h")
+                                    .max_width(ui.available_width())
+                                    .show(ui, |ui| {
+                                        egui::Grid::new("insp-live").striped(true).show(ui, |ui| {
+                                            for c in &live {
+                                                ui.label(mono(proto(c.proto)));
+                                                ui.label(
+                                                    mono(c.local.clone()).color(theme::TEXT_DIM),
+                                                );
+                                                ui.label(mono("\u{2192}").color(theme::TEXT_DIM));
+                                                ui.label(mono(c.remote.clone()));
+                                                ui.label(
+                                                    mono(c.state.clone()).color(theme::TEXT_DIM),
+                                                );
+                                                ui.end_row();
+                                            }
+                                        })
+                                    });
                             });
                         },
                     );
@@ -270,41 +391,75 @@ impl InspectorView {
                         );
                         return;
                     }
-                    history_grid(ui, &peers);
+                    let mut peers = peers.clone();
+                    sort_peers(&mut peers, self.sort);
+                    // Wider than the window: scroll sideways instead of cutting columns off.
+                    egui::ScrollArea::horizontal()
+                        .id_salt("insp-history-h")
+                        .max_width(ui.available_width())
+                        .auto_shrink([false, true])
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                        )
+                        .show(ui, |ui| {
+                            history_grid(ui, &peers, &mut self.sort);
+                            // Room for the horizontal scroll bar under the last row.
+                            ui.add_space(10.0);
+                        });
                 });
             });
     }
 }
 
-fn history_grid(ui: &mut egui::Ui, peers: &[AppPeer]) {
+fn history_grid(ui: &mut egui::Ui, peers: &[AppPeer], sort: &mut (Col, bool)) {
     egui::Grid::new("insp-history")
         .striped(true)
         .spacing(Vec2::new(18.0, 4.0))
         .show(ui, |ui| {
-            for h in [
-                "REMOTE HOST",
-                "ADDRESS",
-                "PORT",
-                "TYPE",
-                "FIRST SEEN",
-                "LAST SEEN",
-                "ACTIVE",
-                "DOWNLOADED",
-                "UPLOADED",
-            ] {
-                ui.label(RichText::new(h).font(theme::mono(10.5)).color(theme::TEXT_DIM));
+            for (col, name) in COLS {
+                let on = sort.0 == col;
+                let text = if on {
+                    format!("{name} {}", if sort.1 { "\u{25be}" } else { "\u{25b4}" })
+                } else {
+                    name.to_string()
+                };
+                let r = ui
+                    .add(
+                        egui::Label::new(
+                            RichText::new(text).font(theme::mono(10.5)).color(if on {
+                                theme::ACCENT
+                            } else {
+                                theme::TEXT_DIM
+                            }),
+                        )
+                        .sense(egui::Sense::click()),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Sort by this column (click again to reverse)");
+                if r.clicked() {
+                    *sort = if on {
+                        (col, !sort.1)
+                    } else {
+                        // Text columns start A→Z, numbers and times largest/newest first.
+                        (
+                            col,
+                            !matches!(col, Col::Host | Col::Address | Col::Port | Col::Type),
+                        )
+                    };
+                }
             }
             ui.end_row();
             for p in peers {
                 ui.label(p.label.clone().unwrap_or_else(|| "\u{2013}".into()));
                 ui.label(mono(p.host.clone()));
                 ui.label(mono(format!("{} {}", proto(p.proto), p.rport)));
-                ui.label(RichText::new(classify(p.proto, p.rport).name()).color(theme::TEXT_DIM));
+                ui.label(mono(classify(p.proto, p.rport).name()).color(theme::TEXT_DIM));
                 ui.label(mono(theme::date_time(p.first)).color(theme::TEXT_DIM));
                 ui.label(mono(theme::date_time(p.last)).color(theme::TEXT_DIM));
                 ui.label(mono(duration(p.active_s)));
                 ui.label(mono(theme::bytes(p.bytes_in)).color(theme::INCOMING));
                 ui.label(mono(theme::bytes(p.bytes_out)).color(theme::OUTGOING));
+                ui.label(mono(theme::bytes(p.bytes_in + p.bytes_out)));
                 ui.end_row();
             }
         });

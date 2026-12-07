@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
-use kraxwire_core::aggregate::{AppPeer, DirFilter, GraphFilter, GraphScale, UsageGroup, UsageQuery};
+use kraxwire_core::aggregate::{
+    AppPeer, DirFilter, GraphFilter, GraphScale, UsageGroup, UsageQuery,
+};
 use kraxwire_core::ipc::{
     Alert, AlertQuery, AppInfo, AskRequest, Connection, ErrorCode, Event, FirewallState,
     GraphPoint, LiveSample, Request, Response, Rule, Settings, Status, UsageResult,
@@ -188,7 +190,6 @@ impl Model {
             self.usage_cache.pop_front();
         }
     }
-
 }
 
 #[derive(Clone)]

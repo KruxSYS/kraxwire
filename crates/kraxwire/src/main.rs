@@ -287,7 +287,10 @@ impl KraxApp {
                 // magnifier
                 let c0 = Pos2::new(x(0.42), y(0.42));
                 p.circle_stroke(c0, r.width() * 0.30, s);
-                p.line_segment([Pos2::new(x(0.64), y(0.64)), Pos2::new(x(0.95), y(0.95))], Stroke::new(2.2, c));
+                p.line_segment(
+                    [Pos2::new(x(0.64), y(0.64)), Pos2::new(x(0.95), y(0.95))],
+                    Stroke::new(2.2, c),
+                );
             }
             Tab::Alerts => {
                 let c0 = Pos2::new(x(0.5), y(0.45));

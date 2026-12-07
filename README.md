@@ -14,7 +14,10 @@ Click to block and Block all modes. Driverless: it uses ETW, IP Helper and the W
 
 *Screenshots: Kraxwire 1.2.0 `--demo` (synthetic traffic) on the Windows 11 VM.*
 
-**Status:** 1.4.0 (stable). New in 1.4.0:
+**Status:** 1.4.1 (stable). 1.4.1: the Inspector's connection history sorts by any column
+header, and its tables scroll sideways instead of being cut off in a small window.
+
+New in 1.4.0:
 
 - **Inspector tab**: double-click an app (or right-click → Inspect connections) to see its open
   ports, live connections and per-host connection history (first/last seen, time with traffic,
