@@ -89,6 +89,31 @@ WHERE first_seen = 0 AND (
     // never stored a firewall state ran in Click to block; `migrate` stores that explicitly so
     // the upgrade does not change the mode (fresh databases skip it and start in Ask).
     "SELECT 1;",
+    // 1.3.1: remote ports from ETW were stored byte-swapped (443 as 47873); swap them back so
+    // stored traffic gets its real traffic type.
+    r#"
+CREATE TEMP TABLE swap_minute AS SELECT ts, app_id, host_id, proto,
+    ((rport & 255) << 8) | (rport >> 8) AS rport, bytes_in, bytes_out FROM traffic_minute;
+DELETE FROM traffic_minute;
+INSERT INTO traffic_minute (ts, app_id, host_id, proto, rport, bytes_in, bytes_out)
+    SELECT ts, app_id, host_id, proto, rport, SUM(bytes_in), SUM(bytes_out) FROM swap_minute
+    GROUP BY ts, app_id, host_id, proto, rport;
+DROP TABLE swap_minute;
+CREATE TEMP TABLE swap_hour AS SELECT ts, app_id, host_id, proto,
+    ((rport & 255) << 8) | (rport >> 8) AS rport, bytes_in, bytes_out FROM traffic_hour;
+DELETE FROM traffic_hour;
+INSERT INTO traffic_hour (ts, app_id, host_id, proto, rport, bytes_in, bytes_out)
+    SELECT ts, app_id, host_id, proto, rport, SUM(bytes_in), SUM(bytes_out) FROM swap_hour
+    GROUP BY ts, app_id, host_id, proto, rport;
+DROP TABLE swap_hour;
+CREATE TEMP TABLE swap_day AS SELECT ts, app_id, host_id, proto,
+    ((rport & 255) << 8) | (rport >> 8) AS rport, bytes_in, bytes_out FROM traffic_day;
+DELETE FROM traffic_day;
+INSERT INTO traffic_day (ts, app_id, host_id, proto, rport, bytes_in, bytes_out)
+    SELECT ts, app_id, host_id, proto, rport, SUM(bytes_in), SUM(bytes_out) FROM swap_day
+    GROUP BY ts, app_id, host_id, proto, rport;
+DROP TABLE swap_day;
+"#,
 ];
 
 /// Index in [`MIGRATIONS`] of the 1.2.0 "keep Click to block" step.
@@ -937,6 +962,39 @@ mod tests {
             db.hostname("93.184.216.34").unwrap(),
             db.adapter_total(0, i64::MAX).unwrap(),
         )
+    }
+
+    /// 1.3.1 migration: byte-swapped ETW ports are swapped back in every tier.
+    #[test]
+    fn migration_swaps_stored_ports() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v130.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for m in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+                conn.execute_batch(m).unwrap();
+            }
+            conn.pragma_update(None, "user_version", (MIGRATIONS.len() - 1) as i64)
+                .unwrap();
+            conn.execute_batch(
+                "INSERT INTO traffic_minute VALUES (60, 1, 1, 0, 47873, 10, 1), (60, 1, 1, 0, 0, 5, 5);
+                 INSERT INTO traffic_day VALUES (0, 1, 1, 1, 13568, 7, 7);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let ports = |t: &str| -> Vec<i64> {
+            let mut st = db
+                .conn
+                .prepare(&format!("SELECT rport FROM traffic_{t} ORDER BY rport"))
+                .unwrap();
+            st.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(ports("minute"), vec![0, 443]);
+        assert_eq!(ports("day"), vec![53]);
     }
 
     /// Migration 2: apps stored as unsigned by 0.1.0 (no catalog check) lose their hash, so the

@@ -108,11 +108,15 @@ pub struct GraphFilter {
     /// Remote IP (text).
     pub host: Option<String>,
     pub traffic_type: Option<TrafficType>,
+    /// Internet or local network only (1.3.1, the Traffic list's first two rows).
+    #[serde(default)]
+    pub net: NetFilter,
 }
 
 impl GraphFilter {
     pub fn matches(&self, k: &RowKey) -> bool {
-        self.app.as_ref().is_none_or(|a| *a == k.app)
+        (self.net == NetFilter::Both || self.net.accepts(classify_str(&k.host)))
+            && self.app.as_ref().is_none_or(|a| *a == k.app)
             && self.host.as_ref().is_none_or(|h| *h == k.host)
             && self
                 .traffic_type
@@ -266,6 +270,12 @@ pub struct UsageResult {
     pub total_in: u64,
     pub total_out: u64,
     pub entries: Vec<UsageEntry>,
+    /// Bytes (in + out, after the direction filter) to internet remotes (1.3.1).
+    #[serde(default)]
+    pub wan_bytes: u64,
+    /// Bytes to local remotes: loopback, LAN, link-local, multicast, broadcast (1.3.1).
+    #[serde(default)]
+    pub lan_bytes: u64,
 }
 
 /// Summarise rows for a usage query (rows outside `[from, to)` are ignored).
@@ -291,6 +301,11 @@ pub fn usage_from_rows(rows: &[Row], q: &UsageQuery) -> UsageResult {
         }
         res.total_in += i;
         res.total_out += o;
+        if classify_str(&r.key.host) == crate::netclass::NetClass::Wan {
+            res.wan_bytes += i + o;
+        } else {
+            res.lan_bytes += i + o;
+        }
         let key = match q.group {
             UsageGroup::App => r.key.app.clone(),
             UsageGroup::Host => r.key.host.clone(),
@@ -672,6 +687,12 @@ pub(crate) mod tests {
             (l.bytes_in, l.bytes_out)
         };
         assert_eq!(at(GraphFilter::default()), (70, 7));
+        let net = |net| GraphFilter {
+            net,
+            ..Default::default()
+        };
+        assert_eq!(at(net(NetFilter::Wan)), (70, 7));
+        assert_eq!(at(net(NetFilter::Lan)), (0, 0));
         assert_eq!(
             at(GraphFilter {
                 app: Some("a".into()),
@@ -697,7 +718,8 @@ pub(crate) mod tests {
             at(GraphFilter {
                 app: Some("b".into()),
                 traffic_type: Some(TrafficType::Https),
-                host: Some("1.1.1.1".into())
+                host: Some("1.1.1.1".into()),
+                net: NetFilter::Wan,
             }),
             (40, 4)
         );

@@ -2,6 +2,24 @@
 
 All notable changes to Kraxwire. The format follows Keep a Changelog; versions are semantic.
 
+## [1.3.1] - 2026-12-07
+
+Traffic types work again, an Internet / Local network split, and a draggable title bar.
+
+### Fixed
+
+- **Traffic types:** every connection showed as "Other". Remote ports from the Kernel-Network ETW
+  events are big-endian and were read as little-endian (443 was stored as 47873). They are read
+  correctly now, and the upgrade swaps the ports already stored, so history gets its HTTPS, DNS,
+  QUIC, SMB, … breakdown back.
+
+### Added
+
+- **Internet / Local network** rows at the top of the graph's Traffic list, with their totals;
+  each filters the graph (also `kraxctl graph --net wan|lan`).
+- **Drag the window from the empty part of the top bar**, not only the logo; a double click
+  there maximises or restores it.
+
 ## [1.3.0] - 2026-12-07
 
 A kill switch for when the service stops, and a balanced Settings page.

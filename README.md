@@ -14,7 +14,14 @@ Click to block and Block all modes. Driverless: it uses ETW, IP Helper and the W
 
 *Screenshots: Kraxwire 1.2.0 `--demo` (synthetic traffic) on the Windows 11 VM.*
 
-**Status:** 1.3.0 (stable). New in 1.3.0:
+**Status:** 1.3.1 (stable). New in 1.3.1:
+
+- **Fixed traffic types** (everything showed as "Other": ETW ports were read byte-swapped; stored
+  history is corrected on upgrade).
+- **Internet / Local network** rows in the graph's Traffic list; drag the window from the empty
+  top bar.
+
+New in 1.3.0:
 
 - **Kill switch:** optionally block every connection except loopback while the Kraxwire service is
   stopped (persistent WFP filters added on stop, lifted when the service has re-applied the rules).

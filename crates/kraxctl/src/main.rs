@@ -6,7 +6,7 @@
 //! kraxctl [--pipe ctl|view] usage [--last 1h|30m|7d] [--group app|host|type]
 //!                                  [--dir in|out|both] [--net wan|lan|both] [--app PATH]
 //! kraxctl [--pipe ctl|view] apps
-//! kraxctl [--pipe ctl|view] graph [--scale min5|h3|h24|week|month] [--app PATH]
+//! kraxctl [--pipe ctl|view] graph [--scale min5|h3|h24|week|month] [--app PATH] [--net wan|lan|both]
 //!                                  [--host IP] [--type NAME]
 //! kraxctl [--pipe ctl|view] connections [--app PATH]
 //! kraxctl [--pipe ctl|view] alerts [--unread] [--limit N]
@@ -386,6 +386,7 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
                         app: app_filter.clone(),
                         host: host_filter.clone(),
                         traffic_type: type_filter,
+                        net,
                     },
                     end: None,
                 }))
@@ -690,6 +691,7 @@ fn parse(args: &[String]) -> Result<Cmd, String> {
                 app: app_filter.clone(),
                 host: host_filter.clone(),
                 traffic_type: type_filter,
+                net,
             },
             end: None,
         }),

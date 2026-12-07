@@ -73,7 +73,9 @@ fn provider_network(tx: Sender<CaptureMsg>) -> Provider {
                 // local one (verified on the VM: receive bytes keyed by `saddr` all landed on
                 // the machine's own address).
                 let remote = parser.try_parse::<IpAddr>("daddr").ok();
-                let port = parser.try_parse::<u16>("dport").unwrap_or(0);
+                // `dport` is in network byte order (big-endian). Before 1.3.1 it was read as
+                // little-endian, so 443 became 47873 and every row classified as "Other".
+                let port = u16::from_be(parser.try_parse::<u16>("dport").unwrap_or(0));
                 // Kernel-Network events are emitted by the network stack, so the header PID is
                 // typically System; the payload carries the socket owner in "PID".
                 let parsed = parser

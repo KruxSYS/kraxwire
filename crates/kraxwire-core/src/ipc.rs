@@ -662,6 +662,7 @@ mod tests {
                     app: Some("c:\\a.exe".into()),
                     host: None,
                     traffic_type: None,
+                    net: NetFilter::Both,
                 },
                 end: None,
             },
@@ -827,6 +828,8 @@ mod tests {
                 to: 10,
                 total_in: 1,
                 total_out: 2,
+                wan_bytes: 3,
+                lan_bytes: 0,
                 entries: vec![UsageEntry {
                     key: "k".into(),
                     label: Some("l".into()),

@@ -556,6 +556,17 @@ impl KraxApp {
                     ui.add_space(6.0);
                     crate::views::badge(ui, &text, Tone::Warn).on_hover_text(&tip);
                 }
+                // 1.3.1: the empty bar between the tabs and the controls moves the window
+                // too (same as the brand area).
+                let rest = ui.available_rect_before_wrap();
+                if rest.width() > 1.0 {
+                    let r = ui.interact(
+                        rest,
+                        egui::Id::unique("kraxwire-window-drag-bar"),
+                        Sense::click_and_drag(),
+                    );
+                    window_drag(ui.ctx(), &r);
+                }
             });
         });
     }

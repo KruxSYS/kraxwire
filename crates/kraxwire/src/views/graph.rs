@@ -3,6 +3,7 @@
 //! auto-scale and the list of apps with their current rates.
 
 use eframe::egui::{self, Align, Align2, Layout, Pos2, Rect, RichText, Sense, Shape, Stroke, Vec2};
+use kraxwire_core::netclass::NetFilter;
 use kraxwire_core::aggregate::{GraphFilter, GraphScale, UsageGroup};
 use kraxwire_core::traffic_type::TrafficType;
 
@@ -160,11 +161,12 @@ impl GraphView {
     }
 
     fn filter_list(&mut self, ui: &mut egui::Ui, be: &Backend, w: &crate::backend::Wants) {
-        let entries = be
+        let (entries, wan, lan) = be
             .model()
             .side_for(w.side)
-            .map(|u| u.entries.clone())
+            .map(|u| (u.entries.clone(), u.wan_bytes, u.lan_bytes))
             .unwrap_or_default();
+        let net = w.filter.net;
         let selected_key: Option<String> = match w.side {
             UsageGroup::App => w.filter.app.clone(),
             UsageGroup::Host => w.filter.host.clone(),
@@ -186,8 +188,27 @@ impl GraphView {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let total: u64 = entries.iter().map(|e| e.bytes_in + e.bytes_out).sum();
-                        if self.filter_row(ui, None, all_label, total, selected_key.is_none()) {
+                        let all_on = selected_key.is_none() && net == NetFilter::Both;
+                        if self.filter_row(ui, None, all_label, total, all_on) {
                             be.set_wants(|w| w.filter = GraphFilter::default());
+                        }
+                        // 1.3.1: internet vs local network, above the per-protocol rows.
+                        if w.side == UsageGroup::TrafficType {
+                            for (n, label, bytes) in [
+                                (NetFilter::Wan, "Internet", wan),
+                                (NetFilter::Lan, "Local network", lan),
+                            ] {
+                                let on = net == n;
+                                if self.filter_row(ui, None, label, bytes, on) {
+                                    be.set_wants(|w| {
+                                        w.filter = GraphFilter::default();
+                                        if !on {
+                                            w.filter.net = n;
+                                        }
+                                    });
+                                }
+                            }
+                            ui.separator();
                         }
                         for e in &entries {
                             let label = match w.side {
@@ -436,7 +457,11 @@ impl GraphView {
                     .unwrap_or_else(|| h.clone()),
             ),
             (_, _, Some(t)) => Some(t.name().to_string()),
-            _ => None,
+            _ => match w.filter.net {
+                NetFilter::Wan => Some("Internet".to_string()),
+                NetFilter::Lan => Some("Local network".to_string()),
+                NetFilter::Both => None,
+            },
         };
         let mut right = format!(
             "{} \u{2013} {}",
