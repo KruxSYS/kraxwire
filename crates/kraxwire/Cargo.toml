@@ -12,7 +12,7 @@ path = "src/main.rs"
 [dependencies]
 kraxwire-core.workspace = true
 eframe = { version = "0.38", default-features = false, features = [
-    "default_fonts", "glow", "wgpu", "x11", "wayland", "accesskit",
+    "default_fonts", "glow", "wgpu", "x11", "wayland", "accesskit", "clipboard",
 ] }
 
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

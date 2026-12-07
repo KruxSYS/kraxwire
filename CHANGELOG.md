@@ -2,6 +2,14 @@
 
 All notable changes to Kraxwire. The format follows Keep a Changelog; versions are semantic.
 
+## [1.3.2] - 2026-12-07
+
+### Fixed
+
+- **Paste and copy in the app:** the GUI was built without clipboard support, so Ctrl+V did
+  nothing in any text box (for example the VirusTotal API key) and Ctrl+C copied nothing. Both
+  work now.
+
 ## [1.3.1] - 2026-12-07
 
 Traffic types work again, an Internet / Local network split, and a draggable title bar.
