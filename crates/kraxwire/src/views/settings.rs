@@ -37,6 +37,30 @@ pub struct SettingsView {
     update: std::sync::Arc<std::sync::Mutex<Option<crate::update::UpdateState>>>,
     /// The VirusTotal key being typed (never stored in plain text).
     vt_key_input: String,
+    /// Height of each section last frame (balances the two columns).
+    heights: [f32; SECTIONS],
+}
+
+/// Settings sections: 01 General … 10 VirusTotal, then About.
+const SECTIONS: usize = 11;
+
+/// Where the left column ends: the first `k` sections go left, so that the taller column is
+/// as short as possible. Before anything is measured, the first half go left.
+fn split_point(heights: &[f32; SECTIONS]) -> usize {
+    let total: f32 = heights.iter().sum();
+    if total <= 0.0 {
+        return SECTIONS / 2;
+    }
+    let mut best = (f32::MAX, SECTIONS / 2);
+    let mut left = 0.0;
+    for (k, h) in heights.iter().enumerate().take(SECTIONS - 1) {
+        left += h;
+        let tallest = left.max(total - left);
+        if tallest < best.0 {
+            best = (tallest, k + 1);
+        }
+    }
+    best.1
 }
 
 /// What the Browse dialog returned: a path, cancelled, or an error.
@@ -250,58 +274,68 @@ impl SettingsView {
             .show(ui, |ui| {
                 let two = ui.available_width() >= 1040.0;
                 if two {
+                    // Two columns, sections in order: the left one takes sections until it
+                    // holds about half the total height (measured last frame), the right one
+                    // the rest, so neither side runs much longer than the other.
+                    let k = split_point(&self.heights);
                     // leave room for the scroll bar on the right
                     let half = (ui.available_width() - 12.0 - 12.0) / 2.0;
                     ui.horizontal_top(|ui| {
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(half, 0.0),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                ui.add_enabled_ui(can_change, |ui| {
-                                    self.general(ui, &mut d);
-                                    self.graph(ui, &mut d);
-                                    self.notifications(ui, be, &mut d);
-                                    self.alerts(ui, &mut d);
-                                });
-                            },
-                        );
-                        ui.add_space(12.0);
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(half, 0.0),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                ui.add_enabled_ui(can_change, |ui| {
-                                    self.data_plan(ui, &mut d);
-                                    self.history(ui, &mut d);
-                                    self.essentials(ui);
-                                    self.protection(ui, &mut d);
-                                });
-                                self.updates(ui, be);
-                                ui.add_enabled_ui(can_change, |ui| self.virustotal(ui, &mut d));
-                                self.about(ui, can_change);
-                            },
-                        );
+                        for (range, gap) in [(0..k, true), (k..SECTIONS, false)] {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(half, 0.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    for i in range {
+                                        self.block(i, ui, be, &mut d, can_change);
+                                    }
+                                },
+                            );
+                            if gap {
+                                ui.add_space(12.0);
+                            }
+                        }
                     });
                 } else {
-                    ui.add_enabled_ui(can_change, |ui| {
-                        self.general(ui, &mut d);
-                        self.graph(ui, &mut d);
-                        self.notifications(ui, be, &mut d);
-                        self.alerts(ui, &mut d);
-                        self.data_plan(ui, &mut d);
-                        self.history(ui, &mut d);
-                        self.essentials(ui);
-                        self.protection(ui, &mut d);
-                    });
-                    self.updates(ui, be);
-                    ui.add_enabled_ui(can_change, |ui| self.virustotal(ui, &mut d));
-                    self.about(ui, can_change);
+                    for i in 0..SECTIONS {
+                        self.block(i, ui, be, &mut d, can_change);
+                    }
                 }
             });
         if Some(&d) != self.draft.as_ref() {
             self.draft = Some(d);
         }
         self.dialogs(ui, be);
+    }
+
+    /// Section `i` (0-based, in display order), recording its height for the column split.
+    fn block(
+        &mut self,
+        i: usize,
+        ui: &mut egui::Ui,
+        be: &Backend,
+        d: &mut Settings,
+        can_change: bool,
+    ) {
+        let y0 = ui.cursor().top();
+        match i {
+            8 => self.updates(ui, be),
+            10 => self.about(ui, can_change),
+            _ => {
+                ui.add_enabled_ui(can_change, |ui| match i {
+                    0 => self.general(ui, d),
+                    1 => self.graph(ui, d),
+                    2 => self.notifications(ui, be, d),
+                    3 => self.alerts(ui, d),
+                    4 => self.data_plan(ui, d),
+                    5 => self.history(ui, d),
+                    6 => self.essentials(ui),
+                    7 => self.protection(ui, d),
+                    _ => self.virustotal(ui, d),
+                });
+            }
+        }
+        self.heights[i] = ui.cursor().top() - y0;
     }
 
     fn general(&mut self, ui: &mut egui::Ui, d: &mut Settings) {
@@ -724,6 +758,18 @@ impl SettingsView {
             if !autostart {
                 note(ui, "Turn on Start with Windows to use it.");
             }
+            ui.add_space(6.0);
+            crate::views::toggle(
+                ui,
+                &mut d.kill_switch,
+                "Kill switch: block all connections while the service is stopped",
+            );
+            note(
+                ui,
+                "When the Kraxwire service stops (or Windows shuts down with it running), every \
+                 connection except loopback is blocked, in every mode and even with the \
+                 firewall off, until the service starts again. Uninstalling removes the block.",
+            );
         });
     }
 

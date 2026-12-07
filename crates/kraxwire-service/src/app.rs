@@ -206,6 +206,8 @@ impl App {
         // Startup gate (1.2.0): armed from start until the rules are reconciled below.
         rules.set_gate_enabled(settings.startup_gate);
         rules.set_gate_armed(true);
+        // Kill switch (1.3.0): engaged only when the service stops.
+        rules.set_kill_enabled(settings.kill_switch);
         // Before 1.1.1 System was prompted in Ask to connect, and answering stored a `system`
         // rule; System is always permitted now, so such a rule is stale.
         for r in rules.purge_system_rules() {
@@ -384,6 +386,12 @@ impl App {
                 inner.rules.set_gate_armed(true);
                 reconcile_filters(&mut inner);
                 log::info!("startup gate armed for the next start");
+            }
+            // Kill switch (1.3.0): only loopback until the service runs again. The filters
+            // are persistent, so this also holds across a reboot until the service starts.
+            if inner.rules.engage_kill() {
+                reconcile_filters(&mut inner);
+                log::info!("kill switch engaged: all connections blocked while stopped");
             }
         }
         self.shared.stop.store(true, Ordering::SeqCst);
@@ -1613,6 +1621,13 @@ impl Handler for SvcHandler {
                     log::info!(
                         "startup gate: {}",
                         if s.startup_gate { "on" } else { "off" }
+                    );
+                }
+                if inner.rules.kill_enabled() != s.kill_switch {
+                    inner.rules.set_kill_enabled(s.kill_switch);
+                    log::info!(
+                        "kill switch: {}",
+                        if s.kill_switch { "on" } else { "off" }
                     );
                 }
                 if local_changed || gate_changed {

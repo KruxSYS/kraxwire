@@ -43,6 +43,9 @@ pub struct Settings {
     pub allow_local: bool,
     /// 1.2.0 "Block connections at startup until Kraxwire is ready" (the startup gate).
     pub startup_gate: bool,
+    /// 1.3.0 kill switch: while the Kraxwire service is stopped, every connection except
+    /// loopback is blocked (persistent WFP filters added on stop, removed on start).
+    pub kill_switch: bool,
     /// 1.2.0 VirusTotal API key, encrypted with DPAPI for the Windows user who entered it
     /// (hex). Never logged: `Debug` prints only whether it is set.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -67,6 +70,7 @@ impl std::fmt::Debug for Settings {
             .field("popup_seconds", &self.popup_seconds)
             .field("allow_local", &self.allow_local)
             .field("startup_gate", &self.startup_gate)
+            .field("kill_switch", &self.kill_switch)
             .field("vt_key_dpapi", &self.vt_key_dpapi.as_ref().map(|_| "<set>"))
             .finish()
     }
@@ -90,6 +94,7 @@ impl Default for Settings {
             popup_seconds: 8,
             allow_local: false,
             startup_gate: false,
+            kill_switch: false,
             vt_key_dpapi: None,
         }
     }
@@ -198,7 +203,7 @@ mod tests {
         assert!(s.graph_auto_scale);
         assert_eq!(s.popup_seconds, 8);
         // 1.2.0 settings get their defaults.
-        assert!(!s.allow_local && !s.startup_gate && s.vt_key_dpapi.is_none());
+        assert!(!s.allow_local && !s.startup_gate && !s.kill_switch && s.vt_key_dpapi.is_none());
         assert!(s.alerts.enabled(AlertKind::InternetState));
     }
 

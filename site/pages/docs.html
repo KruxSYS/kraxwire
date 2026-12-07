@@ -92,6 +92,9 @@ Kraxwire-1.1.0-setup.exe /S /SITE=https://mirror.example   # the updater's relea
               with Windows) — see <a href="#startup-gate">the startup gate</a>. While Windows starts, and while the
               service is stopped, only essential traffic gets through; if the service cannot start, only that
               essential traffic works until it does.</li>
+            <li><strong>Kill switch: block all connections while the service is stopped</strong> (off by default) —
+              see <a href="#kill-switch">the kill switch</a>. Stricter than the startup gate: nothing but loopback
+              gets through while the service is not running.</li>
           </ul>
 
           <h2 id="how-it-works">How the firewall works</h2>
@@ -156,6 +159,13 @@ Kraxwire-1.1.0-setup.exe /S /SITE=https://mirror.example   # the updater's relea
             nothing while BFE runs); the persistent copy also permits the essentials, System and Kraxwire itself.
             The service installs the persistent copy when it stops or the PC shuts down and removes it as soon as it
             has re-applied the rules at start. Turning the setting off or uninstalling removes both copies.</p>
+          <h3 id="kill-switch">The kill switch</h3>
+          <p>With the kill switch on, the service replaces its filters when it stops (or the PC shuts down) with a
+            loopback permit (weight 15) and a block for everything else (weight 14) on every layer — no DNS, DHCP,
+            essentials or app permits, in every mode and even with the firewall off. The filters are persistent, so
+            the block holds across a reboot from BFE start until the service is running again; at start it re-applies
+            your rules and the block goes. If the startup gate is on as well, its boot-time filters stay in place for
+            the time before BFE. Uninstalling removes the block.</p>
           <h3>Limitations</h3>
           <ul class="caveats">
             <li><strong>The first attempt of an unknown app is dropped.</strong> WFP decides immediately, so in Ask to
@@ -167,7 +177,7 @@ Kraxwire-1.1.0-setup.exe /S /SITE=https://mirror.example   # the updater's relea
               blocked and never prompts, in every mode.</li>
             <li><strong>Before the service runs.</strong> Persistent filters apply from BFE start with the last saved
               rules; the time before BFE is only covered by the startup gate's boot-time filters. If the service
-              crashes instead of stopping, the gate's persistent copy is not added for the next start.</li>
+              crashes instead of stopping, neither the gate's persistent copy nor the kill switch is added.</li>
             <li><strong>Attribution is per program file.</strong> All services inside <code>svchost.exe</code> share
               one app id (so svchost is an essential by default); traffic sent through a proxy or another program is
               attributed to that program; kernel-mode traffic (drivers, some VPN and virtualisation stacks) shows up

@@ -222,6 +222,8 @@ pub enum FilterKind {
     GateApp,
     /// Startup gate: block everything else.
     GateBlock,
+    /// Kill switch (1.3.0): block everything but loopback while the service is stopped.
+    KillBlock,
 }
 
 impl FilterKind {
@@ -241,6 +243,8 @@ impl FilterKind {
             | FilterKind::GateApp => 14,
             // Above every per-app permit (9) and the Ask catch-all; below the gate's permits.
             FilterKind::GateBlock => 13,
+            // Only loopback permits (15) exist while the kill switch is engaged.
+            FilterKind::KillBlock => 14,
         }
     }
     pub fn action(self) -> FilterAction {
@@ -257,7 +261,8 @@ impl FilterKind {
             FilterKind::BlockAllCatchAll
             | FilterKind::AppBlock
             | FilterKind::AskCatchAll
-            | FilterKind::GateBlock => FilterAction::Block,
+            | FilterKind::GateBlock
+            | FilterKind::KillBlock => FilterAction::Block,
         }
     }
 }
@@ -397,6 +402,11 @@ pub struct RulesEngine {
     /// The persistent part of the startup gate is wanted now: from service start until the
     /// rules are reconciled ("ready"), and again when the service stops.
     gate_armed: bool,
+    /// Settings → kill switch.
+    kill_enabled: bool,
+    /// The kill switch is in force: set when the service stops (with the setting on), so the
+    /// only filters left are loopback permits and a block for everything else.
+    kill_engaged: bool,
 }
 
 /// A temporary Ask answer whose app is not running ends after this long even if the app was
@@ -421,6 +431,8 @@ impl RulesEngine {
             allow_local: false,
             gate_enabled: false,
             gate_armed: false,
+            kill_enabled: false,
+            kill_engaged: false,
         };
         e.state.essentials = e.state.essentials.iter().map(|p| app_key(p)).collect();
         e
@@ -483,6 +495,22 @@ impl RulesEngine {
 
     pub fn gate_armed(&self) -> bool {
         self.gate_armed
+    }
+
+    /// The kill switch setting (takes effect when the service stops, see [`Self::engage_kill`]).
+    pub fn set_kill_enabled(&mut self, on: bool) {
+        self.kill_enabled = on;
+    }
+
+    pub fn kill_enabled(&self) -> bool {
+        self.kill_enabled
+    }
+
+    /// Engage the kill switch if the setting is on (the service is stopping). Returns whether
+    /// it engaged.
+    pub fn engage_kill(&mut self) -> bool {
+        self.kill_engaged = self.kill_enabled;
+        self.kill_engaged
     }
 
     /// The startup gate's filters: per layer, permits for loopback, DNS, DHCP and (if allowed)
@@ -734,6 +762,18 @@ impl RulesEngine {
     pub fn desired_filters(&self) -> Vec<FilterSpec> {
         let now = self.clock.now();
         let mut out = Vec::new();
+        if self.kill_engaged {
+            // Kill switch: whatever the mode (even with the firewall off), only loopback.
+            if self.gate_enabled {
+                out.extend(self.gate_filters(true));
+            }
+            for l in Layer::ALL {
+                out.push(FilterSpec::new(FilterKind::LoopbackPermit, l, None));
+                out.push(FilterSpec::new(FilterKind::KillBlock, l, None));
+            }
+            out.sort();
+            return out;
+        }
         if !self.state.enabled {
             return out;
         }
@@ -915,6 +955,24 @@ mod tests {
             e.desired_filters().is_empty(),
             "firewall off: no filters at all"
         );
+    }
+
+    #[test]
+    fn v130_kill_switch() {
+        let (mut e, _) = engine();
+        assert!(!e.engage_kill(), "setting off: nothing engages");
+        assert!(!e.desired_filters().iter().any(|f| f.kind == FilterKind::KillBlock));
+        e.set_kill_enabled(true);
+        assert!(!e.desired_filters().iter().any(|f| f.kind == FilterKind::KillBlock));
+        assert!(e.engage_kill());
+        let d = e.desired_filters();
+        let n = Layer::ALL.len();
+        assert_eq!(d.len(), 2 * n);
+        assert_eq!(d.iter().filter(|f| f.kind == FilterKind::KillBlock).count(), n);
+        assert!(d
+            .iter()
+            .all(|f| matches!(f.kind, FilterKind::KillBlock | FilterKind::LoopbackPermit)));
+        assert!(FilterKind::LoopbackPermit.weight() > FilterKind::KillBlock.weight());
     }
 
     #[test]

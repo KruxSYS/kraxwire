@@ -2,6 +2,23 @@
 
 All notable changes to Kraxwire. The format follows Keep a Changelog; versions are semantic.
 
+## [1.3.0] - 2026-12-07
+
+A kill switch for when the service stops, and a balanced Settings page.
+
+### Added
+
+- **Kill switch: block all connections while the service is stopped** (Settings → Firewall
+  protection, off by default). When the Kraxwire service stops, or Windows shuts down with it
+  running, its WFP filters are replaced by a loopback permit and a block for everything else, in
+  every mode and even with the firewall off. The filters are persistent, so the block also holds
+  after a reboot until the service starts and re-applies your rules. Uninstalling removes it.
+
+### Changed
+
+- **Settings layout:** the two columns are balanced by height (the sections keep their order;
+  the left column ends where it holds about half), so the right side no longer runs far longer.
+
 ## [1.2.0] - 2026-12-06
 
 Ask to Connect by default, a window without a title bar, faster tabs, and new firewall tools:
