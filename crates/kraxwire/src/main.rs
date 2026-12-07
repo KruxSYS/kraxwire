@@ -43,6 +43,7 @@ struct KraxApp {
     usage: views::usage::UsageView,
     firewall: views::firewall::FirewallView,
     alerts: views::alerts::AlertsView,
+    inspector: views::inspector::InspectorView,
     settings: views::settings::SettingsView,
     tray: Option<Tray>,
     popups: Popups,
@@ -93,6 +94,7 @@ impl KraxApp {
             usage: Default::default(),
             firewall: views::firewall::FirewallView::new(),
             alerts: Default::default(),
+            inspector: Default::default(),
             settings,
             tray: Tray::new(&cc.egui_ctx),
             popups: Popups::default(),
@@ -280,6 +282,12 @@ impl KraxApp {
                 }
                 p.circle_stroke(c0, r.width() * 0.30, s);
                 p.circle_filled(c0, r.width() * 0.11, c);
+            }
+            Tab::Inspector => {
+                // magnifier
+                let c0 = Pos2::new(x(0.42), y(0.42));
+                p.circle_stroke(c0, r.width() * 0.30, s);
+                p.line_segment([Pos2::new(x(0.64), y(0.64)), Pos2::new(x(0.95), y(0.95))], Stroke::new(2.2, c));
             }
             Tab::Alerts => {
                 let c0 = Pos2::new(x(0.5), y(0.45));
@@ -841,9 +849,17 @@ impl KraxApp {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
-        let (status, conn, can_change) = {
+        let (status, conn, can_change, rates, bits) = {
             let m = self.backend.model();
-            (m.status.clone(), m.conn.clone(), m.can_change)
+            (
+                m.status.clone(),
+                m.conn.clone(),
+                m.can_change,
+                m.live.back().map(|s| (s.total_in, s.total_out)),
+                m.settings
+                    .as_ref()
+                    .is_some_and(|s| s.speed_units == kraxwire_core::settings::SpeedUnits::Bits),
+            )
         };
         let (dot, left) = match (&conn, &status) {
             (Some(Conn::Connected) | Some(Conn::Demo), Some(s)) => {
@@ -905,6 +921,23 @@ impl KraxApp {
             job.append("SYS", 0.0, fmt(theme::ACCENT));
             ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend))
                 .on_hover_text(&tip);
+            // 1.4.0: current total download / upload rate (last complete second).
+            if let Some((bi, bo)) = rates {
+                ui.add_space(16.0);
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    &format!("\u{2193} {}", theme::rate(bi as f64, bits)),
+                    0.0,
+                    fmt(theme::INCOMING),
+                );
+                job.append(
+                    &format!("  \u{2191} {}", theme::rate(bo as f64, bits)),
+                    0.0,
+                    fmt(theme::OUTGOING),
+                );
+                ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend))
+                    .on_hover_text("Current total download and upload rate");
+            }
             ui.add_space(16.0);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -967,22 +1000,24 @@ const TOPBAR_H: f32 = 52.0;
 const STATUS_H: f32 = 26.0;
 const BODY_MARGIN: f32 = 12.0;
 /// Below this window width the top bar drops the tab indices and the mode text.
-const COMPACT_W: f32 = 1100.0;
+const COMPACT_W: f32 = 1360.0;
 /// Below this width the wordmark is left out (the mark stays).
 const TINY_W: f32 = 960.0;
 
-const TABS: [(Tab, &str); 4] = [
+const TABS: [(Tab, &str); 5] = [
     (Tab::Graph, "GRAPH"),
     (Tab::Usage, "USAGE"),
     (Tab::Firewall, "FIREWALL"),
     (Tab::Alerts, "ALERTS"),
+    (Tab::Inspector, "INSPECTOR"),
 ];
 
-const SHORTCUT_KEYS: [egui::Key; 5] = [
+const SHORTCUT_KEYS: [egui::Key; 6] = [
     egui::Key::Num1,
     egui::Key::Num2,
     egui::Key::Num3,
     egui::Key::Num4,
+    egui::Key::Num5,
     egui::Key::Comma,
 ];
 
@@ -993,6 +1028,7 @@ fn shortcut_tab(key: egui::Key) -> Option<Tab> {
         egui::Key::Num2 => Tab::Usage,
         egui::Key::Num3 => Tab::Firewall,
         egui::Key::Num4 => Tab::Alerts,
+        egui::Key::Num5 => Tab::Inspector,
         egui::Key::Comma => Tab::Settings,
         _ => return None,
     })
@@ -1145,6 +1181,7 @@ impl eframe::App for KraxApp {
                     Tab::Usage => self.usage.ui(ui, &be),
                     Tab::Firewall => self.firewall.ui(ui, &be),
                     Tab::Alerts => self.alerts.ui(ui, &be),
+                    Tab::Inspector => self.inspector.ui(ui, &be),
                     Tab::Settings => self.settings.ui(ui, &be),
                 }
             },
@@ -1170,6 +1207,10 @@ impl eframe::App for KraxApp {
         // "Analyse on VirusTotal" without a key sends the user to Settings with a hint.
         if self.tab != Tab::Settings && be.model().settings_hint.is_some() {
             self.go(Tab::Settings);
+        }
+        let nav = be.model().nav.take();
+        if let Some(tab) = nav {
+            self.go(tab);
         }
         self.had_focus = ctx.memory(|m| m.focused().is_some());
         window_edges(&ctx);
@@ -1521,6 +1562,7 @@ fn main() {
         Some("usage") => Tab::Usage,
         Some("firewall") => Tab::Firewall,
         Some("alerts") => Tab::Alerts,
+        Some("inspector") => Tab::Inspector,
         Some("settings") => Tab::Settings,
         _ => Tab::Graph,
     };
@@ -1588,7 +1630,8 @@ mod tests {
         assert_eq!(shortcut_tab(Key::Num3), Some(Tab::Firewall));
         assert_eq!(shortcut_tab(Key::Num4), Some(Tab::Alerts));
         assert_eq!(shortcut_tab(Key::Comma), Some(Tab::Settings));
-        assert_eq!(shortcut_tab(Key::Num5), None);
+        assert_eq!(shortcut_tab(Key::Num5), Some(Tab::Inspector));
+        assert_eq!(shortcut_tab(Key::Num6), None);
         // every key the window listens for has a tab, in TABS order
         for (i, (tab, _)) in TABS.iter().enumerate() {
             assert_eq!(shortcut_tab(SHORTCUT_KEYS[i]), Some(*tab));

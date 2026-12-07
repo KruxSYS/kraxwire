@@ -14,7 +14,15 @@ Click to block and Block all modes. Driverless: it uses ETW, IP Helper and the W
 
 *Screenshots: Kraxwire 1.2.0 `--demo` (synthetic traffic) on the Windows 11 VM.*
 
-**Status:** 1.3.2 (stable). 1.3.2 fixes paste/copy in the GUI (Ctrl+V did nothing, e.g. in the
+**Status:** 1.4.0 (stable). New in 1.4.0:
+
+- **Inspector tab**: double-click an app (or right-click → Inspect connections) to see its open
+  ports, live connections and per-host connection history (first/last seen, time with traffic,
+  bytes).
+- **Graph FIG.02** lists every app's traffic over the selected span; the **footer** shows the
+  current total download/upload rate.
+
+1.3.2 fixes paste/copy in the GUI (Ctrl+V did nothing, e.g. in the
 VirusTotal key box: the build lacked eframe's `clipboard` feature).
 
 New in 1.3.1:

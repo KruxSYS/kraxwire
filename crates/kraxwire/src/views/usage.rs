@@ -350,10 +350,19 @@ impl UsageView {
                             }
                         },
                     );
-                    // 1.2.0: an app row can be analysed on VirusTotal (right click).
-                    if q.group == UsageGroup::App && kraxwire_core::rules::is_file_key(&e.key) {
+                    // 1.2.0: an app row can be analysed on VirusTotal (right click); 1.4.0: and
+                    // opened in the Inspector (double click or right click).
+                    if q.group == UsageGroup::App {
+                        if row.double_clicked() {
+                            be.inspect(&e.key);
+                        }
+                        let file = kraxwire_core::rules::is_file_key(&e.key);
                         row.context_menu(|ui| {
-                            if ui.button("Analyse on VirusTotal").clicked() {
+                            if ui.button("Inspect connections").clicked() {
+                                be.inspect(&e.key);
+                                ui.close();
+                            }
+                            if file && ui.button("Analyse on VirusTotal").clicked() {
                                 be.vt_analyse(&e.key);
                                 ui.close();
                             }

@@ -4,6 +4,7 @@
 pub mod alerts;
 pub mod firewall;
 pub mod graph;
+pub mod inspector;
 pub mod settings;
 pub mod usage;
 

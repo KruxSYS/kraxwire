@@ -2,6 +2,28 @@
 
 All notable changes to Kraxwire. The format follows Keep a Changelog; versions are semantic.
 
+## [1.4.0] - 2026-12-07
+
+An Inspector for tracing one app's connections, an app table under the graph, and live rates in
+the footer.
+
+### Added
+
+- **Inspector tab** (Ctrl+5): everything one app does on the network. Its open ports (listening
+  TCP sockets, bound UDP endpoints), its live connections, and its connection history over 1 hour,
+  24 hours, 7 days, 30 days or all stored history: every remote host with address, hostname,
+  protocol and port, traffic type, first and last seen, time with traffic, downloaded and
+  uploaded. Open it by double-clicking an app (Graph, Usage, Firewall) or with **Inspect
+  connections** in its right-click menu or the Firewall detail pane.
+- **Graph FIG.02 lists every app** with its download, upload, total and share over the selected
+  span (it showed only the apps active this second). Click filters the graph; double-click opens
+  the Inspector.
+- **Current total download and upload rate** in the footer.
+
+### Changed
+
+- The top bar switches to its compact form below 1360 px (was 1100 px), so the five tabs fit.
+
 ## [1.3.2] - 2026-12-07
 
 ### Fixed

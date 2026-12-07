@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{floor_to, DAY, HOUR, MINUTE};
-use crate::model::{LiveSample, Row, RowKey};
+use crate::model::{LiveSample, Proto, Row, RowKey};
 use crate::netclass::{classify_str, NetFilter};
 use crate::traffic_type::{classify, TrafficType};
 
@@ -278,6 +278,60 @@ pub struct UsageResult {
     pub lan_bytes: u64,
 }
 
+/// One remote end an app talked to (Inspector, 1.4.0): per host, protocol and remote port.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppPeer {
+    pub host: String,
+    /// Hostname (DNS / PTR) if known; filled in by the DB layer.
+    pub label: Option<String>,
+    pub proto: Proto,
+    pub rport: u16,
+    /// Start of the first and end of the last stored bucket with traffic.
+    pub first: i64,
+    pub last: i64,
+    /// Time with traffic: the summed length of the buckets that had any (1 min in the minute
+    /// tier, 1 h / 1 day in older history).
+    pub active_s: i64,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+}
+
+/// Group one app's rows (each with its bucket length) by remote host, protocol and port;
+/// largest total first.
+pub fn peers_from_rows<'a>(rows: impl IntoIterator<Item = (&'a Row, i64)>, app: &str) -> Vec<AppPeer> {
+    let mut m: HashMap<(String, Proto, u16), AppPeer> = HashMap::new();
+    for (r, step) in rows {
+        if r.key.app != app {
+            continue;
+        }
+        let p = m
+            .entry((r.key.host.clone(), r.key.proto, r.key.rport))
+            .or_insert_with(|| AppPeer {
+                host: r.key.host.clone(),
+                label: None,
+                proto: r.key.proto,
+                rport: r.key.rport,
+                first: r.ts,
+                last: r.ts + step,
+                active_s: 0,
+                bytes_in: 0,
+                bytes_out: 0,
+            });
+        p.first = p.first.min(r.ts);
+        p.last = p.last.max(r.ts + step);
+        p.active_s += step;
+        p.bytes_in += r.bytes_in;
+        p.bytes_out += r.bytes_out;
+    }
+    let mut v: Vec<AppPeer> = m.into_values().collect();
+    v.sort_by(|a, b| {
+        (b.bytes_in + b.bytes_out)
+            .cmp(&(a.bytes_in + a.bytes_out))
+            .then_with(|| a.host.cmp(&b.host))
+    });
+    v
+}
+
 /// Summarise rows for a usage query (rows outside `[from, to)` are ignored).
 pub fn usage_from_rows(rows: &[Row], q: &UsageQuery) -> UsageResult {
     let mut groups: HashMap<String, (u64, u64)> = HashMap::new();
@@ -487,7 +541,31 @@ impl Aggregator {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::model::Proto;
+
+    #[test]
+    fn v140_peers_group_by_host_port() {
+        let k = |app: &str, port| RowKey::new(app, "1.1.1.1", Proto::Tcp, port);
+        let row = |ts, key, bytes_in| Row {
+            ts,
+            key,
+            bytes_in,
+            bytes_out: 0,
+        };
+        let rows = [
+            row(60, k("a", 443), 10),
+            row(180, k("a", 443), 5),
+            row(3600, k("a", 80), 100),
+            row(60, k("b", 443), 999),
+        ];
+        let steps = [60, 60, 3600, 60];
+        let p = peers_from_rows(rows.iter().zip(steps), "a");
+        assert_eq!(p.len(), 2);
+        assert_eq!((p[0].rport, p[0].active_s, p[0].bytes_in), (80, 3600, 100));
+        assert_eq!(
+            (p[1].rport, p[1].first, p[1].last, p[1].active_s, p[1].bytes_in),
+            (443, 60, 240, 120, 15)
+        );
+    }
 
     pub(crate) const T0: i64 = 1_796_428_800; // 2026-12-04 00:00:00 UTC
 

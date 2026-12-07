@@ -1332,6 +1332,12 @@ impl Handler for SvcHandler {
                     apps: inner.db.list_apps().map_err(db_err)?,
                 })
             }
+            Request::GetAppHistory { app, from, to } => {
+                let inner = self.shared.inner();
+                Ok(Response::AppHistory {
+                    peers: inner.db.app_history(&app, from, to).map_err(db_err)?,
+                })
+            }
             Request::GetConnections { app } => {
                 let inner = self.shared.inner();
                 let mut conns: Vec<Connection> = inner

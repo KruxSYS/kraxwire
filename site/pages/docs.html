@@ -189,11 +189,19 @@ Kraxwire-1.1.0-setup.exe /S /SITE=https://mirror.example   # the updater's relea
               can still be blocked by Windows Firewall, and Kraxwire's blocks hold whatever Windows Firewall allows.</li>
           </ul>
 
+          <h2 id="inspector">Inspector</h2>
+          <p>For tracing what one app does on the network: double-click an app on the Graph, Usage or Firewall tab, or
+            right-click it and choose <em>Inspect connections</em>. The Inspector tab shows the app's open ports
+            (listening TCP sockets and bound UDP endpoints), its live connections, and its connection history over the
+            chosen span (1 hour to all stored history): every remote host with its address, hostname, protocol and
+            port, traffic type, first and last seen, time with traffic and bytes downloaded and uploaded. Time with
+            traffic counts the stored buckets that had any: per minute for recent history, per hour or day for older
+            history.</p>
           <h2 id="tray">Tray and shortcuts</h2>
           <p>Close the window and Kraxwire keeps running in the tray. The icon shows the state (normal, Block All,
             snoozed, paused, unread alerts); the menu opens the app, switches the firewall mode, snoozes alerts, pauses
-            recording and opens Settings. Keyboard: <kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>4</kbd> open Graph, Usage,
-            Firewall and Alerts; <kbd>Ctrl</kbd>+<kbd>,</kbd> opens Settings; <kbd>Esc</kbd> closes dialogs, menus and
+            recording and opens Settings. Keyboard: <kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>5</kbd> open Graph, Usage,
+            Firewall, Alerts and Inspector; <kbd>Ctrl</kbd>+<kbd>,</kbd> opens Settings; <kbd>Esc</kbd> closes dialogs, menus and
             panes.</p>
 
           <h2 id="kraxctl">kraxctl</h2>

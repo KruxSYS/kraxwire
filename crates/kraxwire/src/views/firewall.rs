@@ -523,11 +523,17 @@ impl FirewallView {
                                     });
                                 },
                             );
-                            if resp.clicked() {
+                            if resp.double_clicked() {
+                                be.inspect(k);
+                            } else if resp.clicked() {
                                 select = Some(k.clone());
                             }
                             let file = kraxwire_core::rules::is_file_key(k);
                             resp.context_menu(|ui| {
+                                if ui.button("Inspect connections").clicked() {
+                                    be.inspect(k);
+                                    ui.close();
+                                }
                                 if ui
                                     .add_enabled(file, egui::Button::new("Analyse on VirusTotal"))
                                     .clicked()
@@ -587,6 +593,7 @@ impl FirewallView {
                     );
                     match act {
                         Some(DetailAction::VirusTotal) => be.vt_analyse(&k),
+                        Some(DetailAction::Inspect) => be.inspect(&k),
                         Some(DetailAction::Delete) => self.delete = Some(k.clone()),
                         None => {}
                     }
@@ -907,6 +914,7 @@ fn delete_blocker(can_change: bool, essential: bool) -> &'static str {
 /// A button in the detail pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DetailAction {
+    Inspect,
     VirusTotal,
     Delete,
 }
@@ -993,6 +1001,14 @@ fn detail_pane(
             ),
         };
         row(ui, "Rule", &rule_text, false);
+        ui.add_space(4.0);
+        if ui
+            .button("Inspect connections")
+            .on_hover_text("Open ports, live connections and history (Inspector tab)")
+            .clicked()
+        {
+            action = Some(DetailAction::Inspect);
+        }
         if kraxwire_core::rules::is_file_key(key) {
             ui.add_space(4.0);
             ui.horizontal(|ui| {

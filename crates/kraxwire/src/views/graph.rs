@@ -138,7 +138,8 @@ impl GraphView {
 
         let avail = ui.available_size();
         let list_w = 250.0;
-        let rates_h = 132.0;
+        // FIG.02 (the app table) takes about two fifths of the height.
+        let rates_h = (avail.y * 0.4).clamp(170.0, 360.0);
         ui.horizontal_top(|ui| {
             // ---- left column: filter list for the visible span
             ui.allocate_ui_with_layout(
@@ -155,7 +156,7 @@ impl GraphView {
                     Vec2::new(ui.available_width(), (avail.y - rates_h - 8.0).max(160.0));
                 self.canvas(ui, be, graph_size, &wants, bits);
                 ui.add_space(8.0);
-                self.rate_list(ui, be, bits);
+                self.app_table(ui, be, &wants, rates_h);
             });
         });
     }
@@ -189,7 +190,7 @@ impl GraphView {
                     .show(ui, |ui| {
                         let total: u64 = entries.iter().map(|e| e.bytes_in + e.bytes_out).sum();
                         let all_on = selected_key.is_none() && net == NetFilter::Both;
-                        if self.filter_row(ui, None, all_label, total, all_on) {
+                        if self.filter_row(ui, None, all_label, total, all_on).clicked() {
                             be.set_wants(|w| w.filter = GraphFilter::default());
                         }
                         // 1.3.1: internet vs local network, above the per-protocol rows.
@@ -199,7 +200,7 @@ impl GraphView {
                                 (NetFilter::Lan, "Local network", lan),
                             ] {
                                 let on = net == n;
-                                if self.filter_row(ui, None, label, bytes, on) {
+                                if self.filter_row(ui, None, label, bytes, on).clicked() {
                                     be.set_wants(|w| {
                                         w.filter = GraphFilter::default();
                                         if !on {
@@ -217,7 +218,19 @@ impl GraphView {
                             };
                             let on = selected_key.as_deref() == Some(e.key.as_str());
                             let chip = (w.side == UsageGroup::App).then_some(e.key.as_str());
-                            if self.filter_row(ui, chip, &label, e.bytes_in + e.bytes_out, on) {
+                            let resp = self.filter_row(ui, chip, &label, e.bytes_in + e.bytes_out, on);
+                            if w.side == UsageGroup::App {
+                                if resp.double_clicked() {
+                                    be.inspect(&e.key);
+                                }
+                                resp.context_menu(|ui| {
+                                    if ui.button("Inspect connections").clicked() {
+                                        be.inspect(&e.key);
+                                        ui.close();
+                                    }
+                                });
+                            }
+                            if resp.clicked() && !resp.double_clicked() {
                                 let key = e.key.clone();
                                 let side = w.side;
                                 be.set_wants(|w| {
@@ -247,7 +260,7 @@ impl GraphView {
         label: &str,
         total: u64,
         on: bool,
-    ) -> bool {
+    ) -> egui::Response {
         let id = ui.scope_id().with(("graph-filter-row", label, chip));
         crate::views::list_row(ui, id, on, |ui| {
             // The byte count first (right-aligned), so a long name is ellipsized before it
@@ -276,7 +289,7 @@ impl GraphView {
                 });
             });
         })
-        .clicked()
+        
     }
 
     fn canvas(
@@ -596,70 +609,135 @@ impl GraphView {
         }
     }
 
-    /// Apps with their current rate (last complete second), like GlassWire's list below the
-    /// graph.
-    fn rate_list(&mut self, ui: &mut egui::Ui, be: &Backend, bits: bool) {
-        let rates = be.model().current_rates();
+    /// FIG.02 (1.4.0): every app with its traffic over the graph's span, largest first, with
+    /// download, upload, total and share. Click filters the graph to the app; double-click or
+    /// the right-click menu opens it in the Inspector.
+    fn app_table(&mut self, ui: &mut egui::Ui, be: &Backend, w: &crate::backend::Wants, h: f32) {
+        let entries = be
+            .model()
+            .side_for(UsageGroup::App)
+            .map(|u| u.entries.clone())
+            .unwrap_or_default();
+        let total: u64 = entries.iter().map(|e| e.bytes_in + e.bytes_out).sum();
+        let span = SCALES
+            .iter()
+            .find(|(s, _)| *s == w.scale)
+            .map(|(_, l)| l.to_lowercase())
+            .unwrap_or_default();
         egui::Frame::new()
             .fill(theme::PANEL)
             .stroke(Stroke::new(1.0, theme::LINE))
             .inner_margin(10.0)
             .show(ui, |ui| {
-                ui.set_min_size(Vec2::new(ui.available_width(), 110.0));
+                ui.set_min_size(Vec2::new(ui.available_width(), h - 20.0));
+                ui.set_max_height(h - 20.0);
                 crate::views::panel_label(
                     ui,
                     "FIG.02",
-                    "Active now",
-                    Some(&format!("N={:02}", rates.len())),
+                    &format!("APPS \u{00b7} LAST {}", span.to_uppercase()),
+                    Some(&format!("N={:02}", entries.len())),
                 );
-                if rates.is_empty() {
-                    ui.label(
-                        RichText::new("No network activity right now").font(theme::semibold(14.0)),
-                    );
-                    ui.label(
-                        RichText::new("Apps appear here as soon as they send or receive data.")
-                            .color(theme::TEXT_SOFT),
-                    );
+                if entries.is_empty() {
+                    ui.label(RichText::new("No traffic in this span").color(theme::TEXT_SOFT));
                     return;
                 }
-                // One column per ~300 px so names and rates never overlap.
-                let cols = ((ui.available_width() / 300.0) as usize).clamp(1, 3);
-                let col_w = (ui.available_width() - 16.0) / cols as f32;
-                egui::Grid::new("rates")
-                    .num_columns(cols)
-                    .min_col_width(col_w)
-                    .max_col_width(col_w)
-                    .spacing(Vec2::new(8.0, 4.0))
+                let cols = [110.0, 110.0, 110.0, 150.0];
+                let header = |ui: &mut egui::Ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("APP")
+                                .font(theme::mono(10.5))
+                                .color(theme::TEXT_DIM),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            for (t, wd) in ["SHARE", "TOTAL", "UPLOADED", "DOWNLOADED"]
+                                .iter()
+                                .zip(cols.iter().rev())
+                            {
+                                crate::views::cell(ui, *wd, Align::Max, |ui| {
+                                    ui.label(
+                                        RichText::new(*t)
+                                            .font(theme::mono(10.5))
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                });
+                            }
+                        });
+                    });
+                };
+                header(ui);
+                egui::ScrollArea::vertical()
+                    .id_salt("graph-apps")
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for (k, (app, bi, bo)) in rates.iter().take(3 * cols).enumerate() {
-                            ui.horizontal(|ui| {
-                                theme::app_chip(ui, app, 18.0);
-                                // Rates first (right), then the name in what is left.
+                        for e in &entries {
+                            let on = w.filter.app.as_deref() == Some(e.key.as_str());
+                            let id = ui.scope_id().with(("fig02", &e.key));
+                            let t = e.bytes_in + e.bytes_out;
+                            let resp = crate::views::list_row(ui, id, on, |ui| {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "\u{2191} {}",
-                                            theme::rate(*bo as f64, bits)
-                                        ))
-                                        .font(theme::mono(12.5))
-                                        .color(theme::OUTGOING),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "\u{2193} {}",
-                                            theme::rate(*bi as f64, bits)
-                                        ))
-                                        .font(theme::mono(12.5))
-                                        .color(theme::INCOMING),
-                                    );
+                                    crate::views::cell(ui, cols[3], Align::Max, |ui| {
+                                        let pct = if total > 0 {
+                                            t as f64 * 100.0 / total as f64
+                                        } else {
+                                            0.0
+                                        };
+                                        ui.label(
+                                            RichText::new(format!("{pct:.1} %"))
+                                                .font(theme::mono(12.0))
+                                                .color(theme::TEXT_DIM),
+                                        );
+                                        let (r, _) = ui.allocate_exact_size(
+                                            Vec2::new(70.0, 6.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        ui.painter().rect_filled(r, 0, theme::LINE);
+                                        let mut f = r;
+                                        f.set_width(r.width() * (pct as f32 / 100.0));
+                                        ui.painter().rect_filled(f, 0, theme::ACCENT);
+                                    });
+                                    for (v, c, wd) in [
+                                        (t, theme::TEXT, cols[2]),
+                                        (e.bytes_out, theme::OUTGOING, cols[1]),
+                                        (e.bytes_in, theme::INCOMING, cols[0]),
+                                    ] {
+                                        crate::views::cell(ui, wd, Align::Max, |ui| {
+                                            ui.label(
+                                                RichText::new(theme::bytes(v))
+                                                    .font(theme::mono(12.0))
+                                                    .color(c),
+                                            );
+                                        });
+                                    }
                                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                        ui.add(egui::Label::new(theme::app_name(app)).truncate());
+                                        ui.add_space(4.0);
+                                        theme::app_chip(ui, &e.key, 18.0);
+                                        ui.add_space(6.0);
+                                        ui.add(
+                                            egui::Label::new(theme::app_name(&e.key)).truncate(),
+                                        );
                                     });
                                 });
                             });
-                            if (k + 1) % cols == 0 {
-                                ui.end_row();
+                            let resp = resp.on_hover_text(&e.key);
+                            if resp.double_clicked() {
+                                be.inspect(&e.key);
+                            } else if resp.clicked() {
+                                let key = e.key.clone();
+                                be.set_wants(|w| {
+                                    w.side = UsageGroup::App;
+                                    w.filter = GraphFilter::default();
+                                    if !on {
+                                        w.filter.app = Some(key);
+                                    }
+                                });
                             }
+                            resp.context_menu(|ui| {
+                                if ui.button("Inspect connections").clicked() {
+                                    be.inspect(&e.key);
+                                    ui.close();
+                                }
+                            });
                         }
                     });
             });

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
-use kraxwire_core::aggregate::{DirFilter, GraphFilter, GraphScale, UsageGroup, UsageQuery};
+use kraxwire_core::aggregate::{AppPeer, DirFilter, GraphFilter, GraphScale, UsageGroup, UsageQuery};
 use kraxwire_core::ipc::{
     Alert, AlertQuery, AppInfo, AskRequest, Connection, ErrorCode, Event, FirewallState,
     GraphPoint, LiveSample, Request, Response, Rule, Settings, Status, UsageResult,
@@ -89,6 +89,9 @@ pub struct Wants {
     pub side: UsageGroup,
     pub usage: UsageQuery,
     pub alerts: AlertQuery,
+    /// Inspector (1.4.0): the app being traced and the history span in seconds (0 = all).
+    pub inspect: Option<String>,
+    pub inspect_span: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +100,7 @@ pub enum Tab {
     Usage,
     Firewall,
     Alerts,
+    Inspector,
     Settings,
 }
 
@@ -142,6 +146,13 @@ pub struct Model {
     pub settings_hint: Option<String>,
     /// The app whose VirusTotal result window is open.
     pub vt_focus: Option<String>,
+    /// Inspector: (app, span, from) the history is for, the history and the app's live
+    /// connections and listening ports.
+    pub inspect_for: Option<(String, i64)>,
+    pub inspect_peers: Vec<AppPeer>,
+    pub inspect_conns: Vec<Connection>,
+    /// A tab a view asked to switch to (the window switches on the next frame).
+    pub nav: Option<Tab>,
 }
 
 /// How many usage results [`Model::usage_cache`] keeps.
@@ -178,13 +189,6 @@ impl Model {
         }
     }
 
-    /// Current rate per app from the last complete second: (app, in/s, out/s).
-    pub fn current_rates(&self) -> Vec<(String, u64, u64)> {
-        self.live
-            .back()
-            .map(|s| s.per_app.clone())
-            .unwrap_or_default()
-    }
 }
 
 #[derive(Clone)]
@@ -267,6 +271,8 @@ impl Backend {
                 limit: 500,
                 ..Default::default()
             },
+            inspect: None,
+            inspect_span: 86_400,
         }));
         let model = Arc::new(Mutex::new(Model {
             conn: Some(if demo { Conn::Demo } else { Conn::Connecting }),
@@ -351,6 +357,13 @@ impl Backend {
 
     pub fn model(&self) -> MutexGuard<'_, Model> {
         self.model.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Open the Inspector for an app (double click or "Inspect connections").
+    pub fn inspect(&self, app: &str) {
+        let app = app.to_string();
+        self.set_wants(|w| w.inspect = Some(app));
+        self.model().nav = Some(Tab::Inspector);
     }
 
     pub fn wants(&self) -> Wants {
@@ -685,6 +698,48 @@ impl Worker {
                 }
             }
             Tab::Alerts => {}
+            Tab::Inspector => {
+                if self.model().apps.is_empty() && self.due("apps", Duration::from_secs(10)) {
+                    if let Some(Response::Apps { apps }) = self.ask(Request::GetApps {
+                        include_inactive: true,
+                    }) {
+                        self.model().apps = apps;
+                        fetched = true;
+                    }
+                }
+                if let Some(app) = w.inspect.clone() {
+                    let key = (app.clone(), w.inspect_span);
+                    let stale = self.model().inspect_for.as_ref() != Some(&key);
+                    if stale || self.due("inspect", Duration::from_secs(3)) {
+                        let from = if w.inspect_span > 0 {
+                            now - w.inspect_span
+                        } else {
+                            0
+                        };
+                        let peers = match self.ask(Request::GetAppHistory {
+                            app: app.clone(),
+                            from,
+                            to: now + 1,
+                        }) {
+                            Some(Response::AppHistory { peers }) => Some(peers),
+                            _ => None,
+                        };
+                        let conns = match self.ask(Request::GetConnections {
+                            app: Some(app.clone()),
+                        }) {
+                            Some(Response::Connections { connections }) => connections,
+                            _ => Vec::new(),
+                        };
+                        let mut m = self.model();
+                        if let Some(p) = peers {
+                            m.inspect_peers = p;
+                        }
+                        m.inspect_conns = conns;
+                        m.inspect_for = Some(key);
+                        fetched = true;
+                    }
+                }
+            }
         }
         // The unread count for the tab badge, always; the list itself on the Alerts tab. A
         // changed filter is fetched in this same pass.

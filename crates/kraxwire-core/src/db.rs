@@ -6,8 +6,8 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use crate::aggregate::{
-    graph_points, usage_from_rows, GraphFilter, GraphPoint, GraphScale, Tier, UsageGroup,
-    UsageQuery, UsageResult,
+    graph_points, peers_from_rows, usage_from_rows, AppPeer, GraphFilter, GraphPoint, GraphScale,
+    Tier, UsageGroup, UsageQuery, UsageResult,
 };
 use crate::alerts::{Alert, AlertKind, AlertQuery, AlertSel, Severity};
 use crate::clock::{floor_to, DAY};
@@ -590,6 +590,25 @@ impl Db {
             v.extend(self.tier_rows(s.tier, s.from, s.to)?);
         }
         Ok(v)
+    }
+
+    /// Everything one app talked to in `[from, to)` (Inspector, 1.4.0), with hostnames.
+    pub fn app_history(&self, app: &str, from: i64, to: i64) -> DbResult<Vec<AppPeer>> {
+        let mut rows = Vec::new();
+        for s in query_segments(from, to, &self.marks()?) {
+            let step = s.tier.step();
+            rows.extend(
+                self.tier_rows(s.tier, s.from, s.to)?
+                    .into_iter()
+                    .filter(|r| r.key.app == app)
+                    .map(|r| (r, step)),
+            );
+        }
+        let mut peers = peers_from_rows(rows.iter().map(|(r, s)| (r, *s)), app);
+        for p in &mut peers {
+            p.label = self.hostname(&p.host)?;
+        }
+        Ok(peers)
     }
 
     /// Usage summary with display labels (U1–U7).

@@ -498,6 +498,27 @@ impl DemoService {
                 });
             }
         }
+        // A listening port and a bound UDP endpoint (Inspector's open ports).
+        if let Some((path, ..)) = APPS.first() {
+            v.push(Connection {
+                app: path.to_string(),
+                pid: 4,
+                proto: Proto::Tcp,
+                local: "0.0.0.0:27036".into(),
+                remote: "0.0.0.0:0".into(),
+                state: "Listen".into(),
+                direction: None,
+            });
+            v.push(Connection {
+                app: path.to_string(),
+                pid: 4,
+                proto: Proto::Udp,
+                local: "0.0.0.0:27036".into(),
+                remote: String::new(),
+                state: String::new(),
+                direction: None,
+            });
+        }
         v
     }
 
@@ -535,6 +556,12 @@ impl DemoService {
             }
             Request::GetApps { .. } => Response::Apps {
                 apps: self.db.list_apps().map_err(|e| err(e.to_string()))?,
+            },
+            Request::GetAppHistory { app, from, to } => Response::AppHistory {
+                peers: self
+                    .db
+                    .app_history(&app, from, to)
+                    .map_err(|e| err(e.to_string()))?,
             },
             Request::GetConnections { app } => Response::Connections {
                 connections: self
