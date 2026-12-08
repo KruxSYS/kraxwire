@@ -14,7 +14,8 @@ Click to block and Block all modes. Driverless: it uses ETW, IP Helper and the W
 
 *Screenshots: Kraxwire 1.2.0 `--demo` (synthetic traffic) on the Windows 11 VM.*
 
-**Status:** 1.4.4 (stable). 1.4.4: a smooth Inspector with many entries, a top bar that adapts
+**Status:** 1.4.5 (stable). 1.4.5: the window can be dragged by the top bar straight away, and
+the status bar is evenly spaced. 1.4.4: a smooth Inspector with many entries, a top bar that adapts
 to narrow windows, a two-line status bar and lists that only draw their visible rows. 1.4.3: the Graph → Hosts app list is sortable by any column and stays
 smooth with thousands of rows. 1.4.2: on Graph → Hosts, selecting a host turns FIG.02 into a list
 of the apps that connected to it (port, type, first/last seen, live connections, bytes).

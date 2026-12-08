@@ -1113,9 +1113,10 @@ fn top_button_bg(ui: &egui::Ui, rect: egui::Rect, resp: &egui::Response, selecte
     }
 }
 /// Status bar height and the body's margin.
-const STATUS_H: f32 = 42.0;
-/// One line of the two-line status bar (1.4.4).
-const STATUS_LINE_H: f32 = 19.0;
+const STATUS_H: f32 = 44.0;
+/// One line of the two-line status bar (1.4.4) and the padding above and below them.
+const STATUS_LINE_H: f32 = 18.0;
+const STATUS_PAD: f32 = 4.0;
 const BODY_MARGIN: f32 = 12.0;
 /// Below this window width the top bar drops the tab indices and the mode text.
 const COMPACT_W: f32 = 1360.0;
@@ -1193,6 +1194,16 @@ fn fmt_uptime(s: u64) -> String {
 
 impl eframe::App for KraxApp {
     /// Runs every frame, and alone while the window is hidden: tray and close-to-tray.
+    /// StartDrag / BeginResize (and a click that opened the window from the tray) hand the
+    /// mouse to the OS, which swallows the button release: egui then thinks the button is
+    /// still held and treats the next press as part of the old gesture, so the first drag of
+    /// the top bar did nothing (1.4.5). A press while egui thinks the button is down gets the
+    /// missing release first.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let down = ctx.input(|i| i.pointer.primary_down());
+        raw.events = fix_lost_release(down, std::mem::take(&mut raw.events));
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let actions = self.tray.as_mut().map(|t| t.poll()).unwrap_or_default();
         for a in actions {
@@ -1314,8 +1325,9 @@ impl eframe::App for KraxApp {
         );
         ui.scope_builder(
             egui::UiBuilder::new()
-                .max_rect(status_rect.shrink2(Vec2::new(10.0, 0.0)))
-                .layout(Layout::left_to_right(Align::Center)),
+                // Even padding above and below the two lines (1.4.5).
+                .max_rect(status_rect.shrink2(Vec2::new(10.0, STATUS_PAD)))
+                .layout(Layout::top_down(Align::Min)),
             |ui| {
                 ui.set_clip_rect(status_rect.intersect(ui.clip_rect()));
                 self.status_bar(ui);
@@ -1464,6 +1476,33 @@ const RESIZE_EDGE: f32 = 5.0;
 
 fn maximized(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.viewport().maximized.unwrap_or(false))
+}
+
+/// Insert a primary-button release before a primary press that arrives while the button is
+/// believed down (`down`: egui's state from the last pass). See `raw_input_hook`.
+fn fix_lost_release(mut down: bool, events: Vec<egui::Event>) -> Vec<egui::Event> {
+    let mut out = Vec::with_capacity(events.len() + 1);
+    for e in events {
+        if let egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        } = e
+        {
+            if pressed && down {
+                out.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                });
+            }
+            down = pressed;
+        }
+        out.push(e);
+    }
+    out
 }
 
 /// Dragging the brand area moves the window; a double click toggles maximised.
@@ -1725,6 +1764,26 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_press_while_the_button_seems_down_gets_the_lost_release_first() {
+        use egui::{Event, Modifiers, PointerButton};
+        let press = |pressed| Event::PointerButton {
+            pos: Pos2::new(5.0, 5.0),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::default(),
+        };
+        let is_press = |e: &Event| matches!(e, Event::PointerButton { pressed: true, .. });
+        let out = super::fix_lost_release(true, vec![press(true)]);
+        assert_eq!(out.len(), 2);
+        assert!(!is_press(&out[0]) && is_press(&out[1]));
+        // Normal press / release pairs pass through unchanged.
+        assert_eq!(
+            super::fix_lost_release(false, vec![press(true), press(false)]).len(),
+            2
+        );
+    }
 
     #[test]
     fn window_edges_resize_from_the_right_side_and_corner() {

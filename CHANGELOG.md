@@ -2,6 +2,18 @@
 
 All notable changes to Kraxwire. The format follows Keep a Changelog; versions are semantic.
 
+## [1.4.5] - 2026-12-08
+
+### Fixed
+
+- **Moving the window:** the first drag of the top bar did nothing, e.g. right after the
+  window opened or after it was moved once. Moving or resizing the window (and a click that
+  opened it from the tray) hands the mouse to Windows, which swallows the button release, so
+  the next press counted as part of the old gesture. A press now first gets the missing
+  release.
+- **Status bar spacing:** the two lines sat against the top border; they now have even
+  padding above and below.
+
 ## [1.4.4] - 2026-12-08
 
 ### Changed
