@@ -1338,6 +1338,12 @@ impl Handler for SvcHandler {
                     peers: inner.db.app_history(&app, from, to).map_err(db_err)?,
                 })
             }
+            Request::GetConnHistory { filter, from, to } => {
+                let inner = self.shared.inner();
+                Ok(Response::ConnHistory {
+                    rows: inner.db.conn_history(&filter, from, to).map_err(db_err)?,
+                })
+            }
             Request::GetHostHistory { host, from, to } => {
                 let inner = self.shared.inner();
                 Ok(Response::HostHistory {

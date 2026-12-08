@@ -102,6 +102,12 @@ pub enum Request {
         from: i64,
         to: i64,
     },
+    /// FIG.02 (1.4.7): every app / host / port matching a graph filter in `[from, to)`.
+    GetConnHistory {
+        filter: GraphFilter,
+        from: i64,
+        to: i64,
+    },
     /// Graph → Hosts (1.4.2): every app that talked to one remote host in `[from, to)`.
     GetHostHistory {
         host: String,
@@ -194,6 +200,7 @@ impl Request {
             | GetConnections { .. }
             | GetAppHistory { .. }
             | GetHostHistory { .. }
+            | GetConnHistory { .. }
             | GetRules
             | GetAlerts { .. }
             | GetAdapterTotals { .. }
@@ -261,6 +268,9 @@ pub enum Response {
     },
     HostHistory {
         apps: Vec<HostApp>,
+    },
+    ConnHistory {
+        rows: Vec<HostApp>,
     },
     Rules {
         state: FirewallState,

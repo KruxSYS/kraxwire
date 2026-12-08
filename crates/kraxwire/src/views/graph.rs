@@ -19,7 +19,7 @@ pub struct GraphView {
     host_sort: (HostCol, bool),
     host_cache: Option<HostCache>,
     /// The host FIG.02 is waiting for and since when (keeps the old rows briefly).
-    host_wait: Option<(String, std::time::Instant)>,
+    host_wait: Option<(GraphFilter, std::time::Instant)>,
 }
 
 impl Default for GraphView {
@@ -637,10 +637,10 @@ impl GraphView {
     /// download, upload, total and share. Click filters the graph to the app; double-click or
     /// the right-click menu opens it in the Inspector.
     fn app_table(&mut self, ui: &mut egui::Ui, be: &Backend, w: &crate::backend::Wants, h: f32) {
-        if w.side == UsageGroup::Host {
-            if let Some(host) = &w.filter.host {
-                return self.host_table(ui, be, w, host, h);
-            }
+        // 1.4.7: any selection (app, traffic type, internet / local, host) shows the
+        // connections behind it.
+        if w.filter != GraphFilter::default() {
+            return self.host_table(ui, be, w, h);
         }
         let entries = be
             .model()
@@ -778,25 +778,37 @@ impl GraphView {
     /// bytes. 1.4.3: painter-drawn and virtualised (only the visible rows are laid out), rows
     /// sorted once per fetch, sortable by any column header. Click an app to filter the graph to
     /// it; double-click or the right-click menu opens it in the Inspector.
-    fn host_table(
-        &mut self,
-        ui: &mut egui::Ui,
-        be: &Backend,
-        w: &crate::backend::Wants,
-        host: &str,
-        h: f32,
-    ) {
+    fn host_table(&mut self, ui: &mut egui::Ui, be: &Backend, w: &crate::backend::Wants, h: f32) {
+        let f = &w.filter;
         let (ready, hostname, gen) = {
             let m = be.model();
             let ready = m
                 .host_for
                 .as_ref()
-                .is_some_and(|(hh, s, p)| hh == host && *s == w.scale && *p == w.paused_at);
-            let hostname = m
-                .side_for(UsageGroup::Host)
-                .and_then(|u| u.entries.iter().find(|e| e.key == host))
-                .and_then(|e| e.label.clone());
+                .is_some_and(|(ff, s, p)| ff == f && *s == w.scale && *p == w.paused_at);
+            let hostname = f.host.as_ref().and_then(|host| {
+                m.side_for(UsageGroup::Host)
+                    .and_then(|u| u.entries.iter().find(|e| &e.key == host))
+                    .and_then(|e| e.label.clone())
+            });
             (ready, hostname, m.host_gen)
+        };
+        // Columns: the one fixed by the selection is left out; the first of APP / HOST takes
+        // the free width.
+        let cols: Vec<(HostCol, &str)> = HOST_COLS
+            .iter()
+            .copied()
+            .filter(|(c, _)| match c {
+                HostCol::App => f.app.is_none(),
+                HostCol::Host => f.host.is_none(),
+                HostCol::Type => f.traffic_type.is_none(),
+                _ => true,
+            })
+            .collect();
+        let flex = if f.app.is_none() {
+            HostCol::App
+        } else {
+            HostCol::Host
         };
         if ready
             && self
@@ -822,8 +834,8 @@ impl GraphView {
         // instead of flashing "Loading…" (1.4.6).
         if ready {
             self.host_wait = None;
-        } else if self.host_wait.as_ref().is_none_or(|(h, _)| h != host) {
-            self.host_wait = Some((host.to_string(), std::time::Instant::now()));
+        } else if self.host_wait.as_ref().is_none_or(|(ff, _)| ff != f) {
+            self.host_wait = Some((f.clone(), std::time::Instant::now()));
         }
         let grace = self
             .host_wait
@@ -847,20 +859,49 @@ impl GraphView {
             .show(ui, |ui| {
                 ui.set_min_size(Vec2::new(ui.available_width(), h - 20.0));
                 ui.set_max_height(h - 20.0);
+                let title = if f.app.is_none() && f.host.is_some() {
+                    "APPS \u{2192} HOST"
+                } else {
+                    "CONNECTIONS"
+                };
                 crate::views::panel_label(
                     ui,
                     "FIG.02",
-                    &format!("APPS \u{2192} HOST \u{00b7} LAST {span}"),
-                    Some(&format!("N={:02}", cache.apps)),
+                    &format!("{title} \u{00b7} LAST {span}"),
+                    Some(&format!("N={:02}", cache.rows.len())),
                 );
+                // What is selected: app, traffic type / internet / local, host.
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(host)
-                            .font(theme::mono(12.0))
-                            .color(theme::ACCENT),
-                    );
-                    if let Some(n) = &hostname {
-                        ui.label(RichText::new(n).color(theme::TEXT_SOFT));
+                    if let Some(app) = &f.app {
+                        theme::app_chip(ui, app, 16.0);
+                        ui.label(RichText::new(theme::app_name(app)).color(theme::ACCENT))
+                            .on_hover_text(app);
+                    }
+                    if let Some(t) = f.traffic_type {
+                        ui.label(
+                            RichText::new(t.name())
+                                .font(theme::mono(12.0))
+                                .color(theme::ACCENT),
+                        );
+                    }
+                    match f.net {
+                        NetFilter::Wan => {
+                            ui.label(RichText::new("Internet").color(theme::ACCENT));
+                        }
+                        NetFilter::Lan => {
+                            ui.label(RichText::new("Local network").color(theme::ACCENT));
+                        }
+                        NetFilter::Both => {}
+                    }
+                    if let Some(host) = &f.host {
+                        ui.label(
+                            RichText::new(host)
+                                .font(theme::mono(12.0))
+                                .color(theme::ACCENT),
+                        );
+                        if let Some(n) = &hostname {
+                            ui.label(RichText::new(n).color(theme::TEXT_SOFT));
+                        }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let live = cache.conns.len();
@@ -882,7 +923,7 @@ impl GraphView {
                 ui.add_space(4.0);
                 if cache.rows.is_empty() {
                     let msg = if ready {
-                        "No app traffic to this host in this span"
+                        "No traffic for this selection in this span"
                     } else {
                         "Loading\u{2026}"
                     };
@@ -891,18 +932,14 @@ impl GraphView {
                 }
                 let time_w = if short_time { 76.0 } else { 140.0 };
                 let width = |c: HostCol| match c {
-                    HostCol::App => 0.0,
+                    _ if c == flex => 0.0,
                     HostCol::First | HostCol::Last => time_w,
                     _ => c.width(),
                 };
-                let fixed: f32 = HOST_COLS
-                    .iter()
-                    .map(|(c, _)| width(*c) + HOST_GAP)
-                    .sum::<f32>()
-                    + 20.0;
+                let fixed: f32 = cols.iter().map(|(c, _)| width(*c) + HOST_GAP).sum::<f32>() + 20.0;
                 let app_w = (ui.available_width() - fixed - 16.0).max(200.0);
                 let total_w = app_w + fixed;
-                let colw = |c: HostCol| if c == HostCol::App { app_w } else { width(c) };
+                let colw = |c: HostCol| if c == flex { app_w } else { width(c) };
                 egui::ScrollArea::horizontal()
                     .id_salt("graph-host-h")
                     .max_width(ui.available_width())
@@ -914,7 +951,7 @@ impl GraphView {
                             let (hr, _) =
                                 ui.allocate_exact_size(Vec2::new(total_w, 22.0), Sense::hover());
                             let mut x = hr.left() + 10.0;
-                            for (c, name) in HOST_COLS {
+                            for &(c, name) in &cols {
                                 let cw = colw(c);
                                 let r = Rect::from_min_size(
                                     Pos2::new(x, hr.top()),
@@ -984,6 +1021,7 @@ impl GraphView {
                                             i,
                                             total_w,
                                             &colw,
+                                            &cols,
                                             short_time,
                                         );
                                     }
@@ -1005,6 +1043,7 @@ const HOST_GAP: f32 = 14.0;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HostCol {
     App,
+    Host,
     Port,
     Type,
     First,
@@ -1016,8 +1055,9 @@ pub enum HostCol {
     Total,
 }
 
-const HOST_COLS: [(HostCol, &str); 10] = [
+const HOST_COLS: [(HostCol, &str); 11] = [
     (HostCol::App, "APP"),
+    (HostCol::Host, "REMOTE HOST"),
     (HostCol::Port, "PORT"),
     (HostCol::Type, "TYPE"),
     (HostCol::First, "FIRST SEEN"),
@@ -1034,6 +1074,7 @@ impl HostCol {
     fn width(self) -> f32 {
         match self {
             HostCol::App | HostCol::First | HostCol::Last => 0.0,
+            HostCol::Host => 210.0,
             HostCol::Port => 72.0,
             HostCol::Type => 84.0,
             HostCol::Active => 70.0,
@@ -1054,7 +1095,10 @@ impl HostCol {
 
     /// Text columns start A→Z, numbers and times largest/newest first.
     fn desc_first(self) -> bool {
-        !matches!(self, HostCol::App | HostCol::Port | HostCol::Type)
+        !matches!(
+            self,
+            HostCol::App | HostCol::Host | HostCol::Port | HostCol::Type
+        )
     }
 }
 
@@ -1063,6 +1107,9 @@ struct HostRow {
     a: kraxwire_core::aggregate::HostApp,
     name: String,
     name_lc: String,
+    /// "hostname · ip" (or the ip) and its lower-case sort key.
+    host: String,
+    host_lc: String,
     kind: &'static str,
     /// Indices into [`HostCache::conns`] of this row's live connections.
     live: Vec<usize>,
@@ -1076,8 +1123,6 @@ struct HostCache {
     sort: (HostCol, bool),
     rows: Vec<HostRow>,
     conns: Vec<kraxwire_core::ipc::Connection>,
-    /// Distinct apps.
-    apps: usize,
 }
 
 impl Default for HostCache {
@@ -1087,7 +1132,6 @@ impl Default for HostCache {
             sort: (HostCol::Total, true),
             rows: Vec::new(),
             conns: Vec::new(),
-            apps: 0,
         }
     }
 }
@@ -1107,11 +1151,16 @@ impl HostCache {
         use kraxwire_core::aggregate::HostApp;
         use kraxwire_core::model::{Direction, Proto};
         use std::collections::HashMap;
-        let mut by_key: HashMap<(&str, Proto, u16), Vec<usize>> = HashMap::new();
+        let mut by_key: HashMap<(&str, &str, Proto, u16), Vec<usize>> = HashMap::new();
         for (i, c) in conns.iter().enumerate() {
             if let Some(p) = remote_port(&c.remote) {
                 by_key
-                    .entry((c.app.as_str(), c.proto, p))
+                    .entry((
+                        c.app.as_str(),
+                        crate::views::remote_host(&c.remote),
+                        c.proto,
+                        p,
+                    ))
                     .or_default()
                     .push(i);
             }
@@ -1119,20 +1168,22 @@ impl HostCache {
         let mut all: Vec<HostApp> = apps.to_vec();
         // Live connections without stored traffic yet (opened in the last minute) get a row
         // of their own so a new connection shows at once.
-        let stored: std::collections::HashSet<(&str, Proto, u16)> = apps
-            .iter()
-            .map(|a| (a.app.as_str(), a.proto, a.rport))
-            .collect();
-        let mut extra: Vec<(&str, Proto, u16)> = by_key
+        // Rows from the 1.4.2 host request carry no host: match those on app and port only.
+        let key = |a: &HostApp| (a.app.clone(), a.host.clone(), a.proto, a.rport);
+        let stored: std::collections::HashSet<(String, String, Proto, u16)> =
+            apps.iter().map(key).collect();
+        let mut extra: Vec<(&str, &str, Proto, u16)> = by_key
             .keys()
-            .filter(|k| !stored.contains(*k))
+            .filter(|k| !stored.contains(&(k.0.to_string(), k.1.to_string(), k.2, k.3)))
             .copied()
             .collect();
         extra.sort_unstable();
-        for (app, proto, rport) in extra {
+        for (app, host, proto, rport) in extra {
             all.push(HostApp {
                 app: app.to_string(),
                 label: None,
+                host: host.to_string(),
+                host_label: None,
                 proto,
                 rport,
                 first: 0,
@@ -1146,7 +1197,7 @@ impl HostCache {
             .into_iter()
             .map(|a| {
                 let live = by_key
-                    .get(&(a.app.as_str(), a.proto, a.rport))
+                    .get(&(a.app.as_str(), a.host.as_str(), a.proto, a.rport))
                     .cloned()
                     .unwrap_or_default();
                 let all_dir =
@@ -1159,9 +1210,15 @@ impl HostCache {
                     ""
                 };
                 let name = a.label.clone().unwrap_or_else(|| theme::app_name(&a.app));
+                let host = match &a.host_label {
+                    Some(l) => format!("{l} \u{00b7} {}", a.host),
+                    None => a.host.clone(),
+                };
                 HostRow {
                     name_lc: name.to_lowercase(),
                     name,
+                    host_lc: host.to_lowercase(),
+                    host,
                     kind: kraxwire_core::traffic_type::classify(a.proto, a.rport).name(),
                     live,
                     dir,
@@ -1170,16 +1227,11 @@ impl HostCache {
             })
             .collect();
         sort_host_rows(&mut rows, sort);
-        let mut keys: Vec<&str> = rows.iter().map(|r| r.a.app.as_str()).collect();
-        keys.sort_unstable();
-        keys.dedup();
-        let napps = keys.len();
         HostCache {
             gen,
             sort,
             rows,
             conns: conns.to_vec(),
-            apps: napps,
         }
     }
 }
@@ -1189,6 +1241,7 @@ fn sort_host_rows(rows: &mut [HostRow], (col, desc): (HostCol, bool)) {
     rows.sort_by(|x, y| {
         let o = match col {
             HostCol::App => x.name_lc.cmp(&y.name_lc),
+            HostCol::Host => x.host_lc.cmp(&y.host_lc),
             HostCol::Port => (x.a.rport, x.a.proto as u8).cmp(&(y.a.rport, y.a.proto as u8)),
             HostCol::Type => x.kind.cmp(y.kind),
             HostCol::First => x.a.first.cmp(&y.a.first),
@@ -1202,6 +1255,7 @@ fn sort_host_rows(rows: &mut [HostRow], (col, desc): (HostCol, bool)) {
         let o = if desc { o.reverse() } else { o };
         o.then_with(|| total(y).cmp(&total(x)))
             .then_with(|| x.a.app.cmp(&y.a.app))
+            .then_with(|| x.a.host.cmp(&y.a.host))
             .then_with(|| x.a.rport.cmp(&y.a.rport))
     });
 }
@@ -1216,13 +1270,14 @@ fn host_row(
     idx: usize,
     total_w: f32,
     colw: &dyn Fn(HostCol) -> f32,
+    cols: &[(HostCol, &str)],
     short_time: bool,
 ) {
     use crate::views::inspector::{duration, proto};
     let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, HOST_ROW_H), Sense::hover());
     let id = ui
         .scope_id()
-        .with(("host-row", &r.a.app, r.a.proto as u8, r.a.rport));
+        .with(("host-row", &r.a.app, &r.a.host, r.a.proto as u8, r.a.rport));
     let resp = ui.interact(rect, id, Sense::click());
     let p = ui.painter();
     if resp.hovered() {
@@ -1244,7 +1299,7 @@ fn host_row(
     };
     let mut live_rect = None;
     let mut x = rect.left() + 10.0;
-    for (c, _) in HOST_COLS {
+    for &(c, _) in cols {
         let cw = colw(c);
         let cr = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(cw, rect.height()));
         x += cw + HOST_GAP;
@@ -1265,6 +1320,7 @@ fn host_row(
                 );
                 continue;
             }
+            HostCol::Host => (r.host.clone(), theme::TEXT),
             HostCol::Port => (format!("{} {}", proto(a.proto), a.rport), theme::TEXT),
             HostCol::Type => (r.kind.to_string(), theme::TEXT_DIM),
             HostCol::First => (when(a.first), theme::TEXT_DIM),
@@ -1334,6 +1390,9 @@ fn host_row(
             }
         } else {
             ui.label(&a.app);
+            if !a.host.is_empty() {
+                ui.label(RichText::new(format!("\u{2192} {}", r.host)).font(theme::mono(11.5)));
+            }
             ui.label(
                 RichText::new("Click: show this app on the graph \u{00b7} double-click: Inspect")
                     .color(theme::TEXT_SOFT),
@@ -1374,6 +1433,8 @@ mod tests {
         let app = |k: &str, port, bytes| HostApp {
             app: k.into(),
             label: None,
+            host: "1.1.1.1".into(),
+            host_label: None,
             proto: Proto::Tcp,
             rport: port,
             first: 60,
@@ -1409,7 +1470,7 @@ mod tests {
         );
         assert_eq!((c.rows[1].live.len(), c.rows[1].dir), (1, "OUT"));
         assert!(c.rows[0].live.is_empty());
-        assert_eq!(c.apps, 3);
+        assert_eq!(c.rows.len(), 3);
         let c = HostCache::build(1, (HostCol::App, false), &apps, &conns);
         assert_eq!(c.rows[0].a.app, r"c:\a.exe");
         let c = HostCache::build(1, (HostCol::Port, true), &apps, &conns);

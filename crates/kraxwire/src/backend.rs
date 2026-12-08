@@ -158,7 +158,7 @@ pub struct Model {
     pub apps_gen: u64,
     /// Graph → Hosts with a host selected (1.4.2): (host, scale, paused end) the list is for,
     /// the apps that talked to it over the graph's span and their live connections to it.
-    pub host_for: Option<(String, GraphScale, Option<i64>)>,
+    pub host_for: Option<(GraphFilter, GraphScale, Option<i64>)>,
     pub host_apps: Vec<HostApp>,
     pub host_conns: Vec<Connection>,
     /// Bumped on every host fetch, so the view rebuilds its sorted rows only on new data.
@@ -663,8 +663,10 @@ impl Worker {
                     }
                     self.fetch_side(w, w.side, end);
                 }
-                if let Some(host) = w.filter.host.clone() {
-                    let hkey = (host.clone(), w.scale, w.paused_at);
+                // 1.4.7: FIG.02 lists the connections behind any selection (app, traffic
+                // type, internet / local, host).
+                if w.filter != GraphFilter::default() {
+                    let hkey = (w.filter.clone(), w.scale, w.paused_at);
                     let hstale = self.model().host_for.as_ref() != Some(&hkey);
                     if hstale || (w.paused_at.is_none() && self.due("host-apps", every)) {
                         let end = if hstale {
@@ -672,7 +674,7 @@ impl Worker {
                         } else {
                             self.model().graph_end.max(now - 1)
                         };
-                        fetched |= self.fetch_host(w, host, end, hkey);
+                        fetched |= self.fetch_host(w, end, hkey);
                     }
                 }
             }
@@ -857,24 +859,33 @@ impl Worker {
     fn fetch_host(
         &mut self,
         w: &Wants,
-        host: String,
         end: i64,
-        key: (String, GraphScale, Option<i64>),
+        key: (GraphFilter, GraphScale, Option<i64>),
     ) -> bool {
         let span = w.scale.spec().span;
-        let apps = match self.ask(Request::GetHostHistory {
-            host: host.clone(),
+        let apps = match self.ask(Request::GetConnHistory {
+            filter: w.filter.clone(),
             from: end - span + 1,
             to: end + 1,
         }) {
-            Some(Response::HostHistory { apps }) => apps,
+            Some(Response::ConnHistory { rows }) => rows,
             // An older service without the request: show an empty list, not stale rows.
             _ => Vec::new(),
         };
         let conns = match self.ask(Request::GetConnections { app: None }) {
             Some(Response::Connections { connections }) => connections
                 .into_iter()
-                .filter(|c| crate::views::remote_host(&c.remote) == host)
+                .filter(|c| {
+                    let port = c.remote.rsplit_once(':').and_then(|(_, p)| p.parse().ok());
+                    port.is_some_and(|p| {
+                        w.filter.matches(&kraxwire_core::model::RowKey::new(
+                            &c.app,
+                            crate::views::remote_host(&c.remote),
+                            c.proto,
+                            p,
+                        ))
+                    })
+                })
                 .collect(),
             _ => Vec::new(),
         };

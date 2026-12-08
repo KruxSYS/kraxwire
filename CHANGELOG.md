@@ -2,6 +2,18 @@
 
 All notable changes to Kraxwire. The format follows Keep a Changelog; versions are semantic.
 
+## [1.4.7] - 2026-12-08
+
+### Added
+
+- **Graph → Apps and Graph → Traffic: FIG.02 shows the connections behind the selection**, like
+  the Hosts tab. Select an app, a traffic type, Internet or Local network and FIG.02 becomes
+  **CONNECTIONS**: one row per app, remote host (hostname and address) and port, with traffic
+  type, first and last seen, time with traffic, live connections and bytes, sortable by any
+  column. The column fixed by the selection is left out (no APP column for an app, no TYPE
+  column for a traffic type). Backed by a new read-only service request (`GetConnHistory`,
+  any graph filter); the Hosts tab uses it too, so its rows now also split by remote host.
+
 ## [1.4.6] - 2026-12-08
 
 ### Fixed

@@ -304,6 +304,12 @@ pub struct HostApp {
     pub app: String,
     /// App display name if known; filled in by the DB layer.
     pub label: Option<String>,
+    /// Remote IP and its hostname (1.4.7, FIG.02 connection rows for any graph filter; empty
+    /// in [`host_apps_from_rows`], where the host is the query).
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub host_label: Option<String>,
     pub proto: Proto,
     pub rport: u16,
     pub first: i64,
@@ -371,6 +377,8 @@ pub fn host_apps_from_rows<'a>(
         .map(|p| HostApp {
             app: p.host,
             label: None,
+            host: String::new(),
+            host_label: None,
             proto: p.proto,
             rport: p.rport,
             first: p.first,
@@ -380,6 +388,48 @@ pub fn host_apps_from_rows<'a>(
             bytes_out: p.bytes_out,
         })
         .collect()
+}
+
+/// FIG.02 connection rows (1.4.7): rows matching `filter`, grouped by app, remote host,
+/// protocol and port; largest total first.
+pub fn conn_rows_from_rows<'a>(
+    rows: impl IntoIterator<Item = (&'a Row, i64)>,
+    filter: &GraphFilter,
+) -> Vec<HostApp> {
+    let mut m: HashMap<(&str, &str, Proto, u16), HostApp> = HashMap::new();
+    for (r, step) in rows {
+        if !filter.matches(&r.key) {
+            continue;
+        }
+        let k = &r.key;
+        let e = m
+            .entry((k.app.as_str(), k.host.as_str(), k.proto, k.rport))
+            .or_insert_with(|| HostApp {
+                app: k.app.clone(),
+                label: None,
+                host: k.host.clone(),
+                host_label: None,
+                proto: k.proto,
+                rport: k.rport,
+                first: r.ts,
+                last: r.ts + step,
+                active_s: 0,
+                bytes_in: 0,
+                bytes_out: 0,
+            });
+        e.first = e.first.min(r.ts);
+        e.last = e.last.max(r.ts + step);
+        e.active_s += step;
+        e.bytes_in += r.bytes_in;
+        e.bytes_out += r.bytes_out;
+    }
+    let mut v: Vec<HostApp> = m.into_values().collect();
+    v.sort_by(|a, b| {
+        (b.bytes_in + b.bytes_out)
+            .cmp(&(a.bytes_in + a.bytes_out))
+            .then_with(|| (&a.app, &a.host, a.rport).cmp(&(&b.app, &b.host, b.rport)))
+    });
+    v
 }
 
 /// Summarise rows for a usage query (rows outside `[from, to)` are ignored).
