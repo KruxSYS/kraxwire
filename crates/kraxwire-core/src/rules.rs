@@ -961,14 +961,23 @@ mod tests {
     fn v130_kill_switch() {
         let (mut e, _) = engine();
         assert!(!e.engage_kill(), "setting off: nothing engages");
-        assert!(!e.desired_filters().iter().any(|f| f.kind == FilterKind::KillBlock));
+        assert!(!e
+            .desired_filters()
+            .iter()
+            .any(|f| f.kind == FilterKind::KillBlock));
         e.set_kill_enabled(true);
-        assert!(!e.desired_filters().iter().any(|f| f.kind == FilterKind::KillBlock));
+        assert!(!e
+            .desired_filters()
+            .iter()
+            .any(|f| f.kind == FilterKind::KillBlock));
         assert!(e.engage_kill());
         let d = e.desired_filters();
         let n = Layer::ALL.len();
         assert_eq!(d.len(), 2 * n);
-        assert_eq!(d.iter().filter(|f| f.kind == FilterKind::KillBlock).count(), n);
+        assert_eq!(
+            d.iter().filter(|f| f.kind == FilterKind::KillBlock).count(),
+            n
+        );
         assert!(d
             .iter()
             .all(|f| matches!(f.kind, FilterKind::KillBlock | FilterKind::LoopbackPermit)));

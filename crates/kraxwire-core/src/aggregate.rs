@@ -296,18 +296,37 @@ pub struct AppPeer {
     pub bytes_out: u64,
 }
 
-/// Group one app's rows (each with its bucket length) by remote host, protocol and port;
-/// largest total first.
-pub fn peers_from_rows<'a>(rows: impl IntoIterator<Item = (&'a Row, i64)>, app: &str) -> Vec<AppPeer> {
+/// One app that talked to a host (Graph → Hosts, FIG.02, 1.4.2): per app, protocol and
+/// remote port, with the same timing and byte totals as [`AppPeer`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostApp {
+    /// App key (the executable path).
+    pub app: String,
+    /// App display name if known; filled in by the DB layer.
+    pub label: Option<String>,
+    pub proto: Proto,
+    pub rport: u16,
+    pub first: i64,
+    pub last: i64,
+    pub active_s: i64,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+}
+
+/// Fold rows (each with its bucket length) by `other(row)` (the far side: host for an app,
+/// app for a host), protocol and port; rows where `other` is `None` are skipped. Largest
+/// total first. The result's `host` field holds the `other` key.
+fn fold_peers<'a>(
+    rows: impl IntoIterator<Item = (&'a Row, i64)>,
+    other: impl Fn(&Row) -> Option<&str>,
+) -> Vec<AppPeer> {
     let mut m: HashMap<(String, Proto, u16), AppPeer> = HashMap::new();
     for (r, step) in rows {
-        if r.key.app != app {
-            continue;
-        }
+        let Some(o) = other(r) else { continue };
         let p = m
-            .entry((r.key.host.clone(), r.key.proto, r.key.rport))
+            .entry((o.to_string(), r.key.proto, r.key.rport))
             .or_insert_with(|| AppPeer {
-                host: r.key.host.clone(),
+                host: o.to_string(),
                 label: None,
                 proto: r.key.proto,
                 rport: r.key.rport,
@@ -328,8 +347,39 @@ pub fn peers_from_rows<'a>(rows: impl IntoIterator<Item = (&'a Row, i64)>, app: 
         (b.bytes_in + b.bytes_out)
             .cmp(&(a.bytes_in + a.bytes_out))
             .then_with(|| a.host.cmp(&b.host))
+            .then_with(|| a.rport.cmp(&b.rport))
     });
     v
+}
+
+/// Group one app's rows (each with its bucket length) by remote host, protocol and port;
+/// largest total first.
+pub fn peers_from_rows<'a>(
+    rows: impl IntoIterator<Item = (&'a Row, i64)>,
+    app: &str,
+) -> Vec<AppPeer> {
+    fold_peers(rows, |r| (r.key.app == app).then_some(r.key.host.as_str()))
+}
+
+/// Group one remote host's rows by app, protocol and remote port; largest total first.
+pub fn host_apps_from_rows<'a>(
+    rows: impl IntoIterator<Item = (&'a Row, i64)>,
+    host: &str,
+) -> Vec<HostApp> {
+    fold_peers(rows, |r| (r.key.host == host).then_some(r.key.app.as_str()))
+        .into_iter()
+        .map(|p| HostApp {
+            app: p.host,
+            label: None,
+            proto: p.proto,
+            rport: p.rport,
+            first: p.first,
+            last: p.last,
+            active_s: p.active_s,
+            bytes_in: p.bytes_in,
+            bytes_out: p.bytes_out,
+        })
+        .collect()
 }
 
 /// Summarise rows for a usage query (rows outside `[from, to)` are ignored).
@@ -562,9 +612,40 @@ pub(crate) mod tests {
         assert_eq!(p.len(), 2);
         assert_eq!((p[0].rport, p[0].active_s, p[0].bytes_in), (80, 3600, 100));
         assert_eq!(
-            (p[1].rport, p[1].first, p[1].last, p[1].active_s, p[1].bytes_in),
+            (
+                p[1].rport,
+                p[1].first,
+                p[1].last,
+                p[1].active_s,
+                p[1].bytes_in
+            ),
             (443, 60, 240, 120, 15)
         );
+    }
+
+    #[test]
+    fn v142_host_apps_group_by_app_port() {
+        let k = |app: &str, host: &str, port| RowKey::new(app, host, Proto::Tcp, port);
+        let row = |ts, key, bytes_in| Row {
+            ts,
+            key,
+            bytes_in,
+            bytes_out: 1,
+        };
+        let rows = [
+            row(60, k("a", "1.1.1.1", 443), 10),
+            row(120, k("a", "1.1.1.1", 443), 5),
+            row(60, k("b", "1.1.1.1", 443), 50),
+            row(60, k("b", "2.2.2.2", 443), 999),
+        ];
+        let h = host_apps_from_rows(rows.iter().zip([60; 4]), "1.1.1.1");
+        assert_eq!(h.len(), 2);
+        assert_eq!((h[0].app.as_str(), h[0].bytes_in), ("b", 50));
+        assert_eq!(
+            (h[1].app.as_str(), h[1].first, h[1].last, h[1].active_s),
+            ("a", 60, 180, 120)
+        );
+        assert_eq!((h[1].bytes_in, h[1].bytes_out), (15, 2));
     }
 
     pub(crate) const T0: i64 = 1_796_428_800; // 2026-12-04 00:00:00 UTC

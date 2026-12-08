@@ -47,7 +47,8 @@ impl PipeKind {
 }
 
 pub use crate::aggregate::{
-    AppPeer, DirFilter, GraphFilter, GraphPoint, GraphScale, UsageEntry, UsageGroup, UsageQuery, UsageResult,
+    AppPeer, DirFilter, GraphFilter, GraphPoint, GraphScale, HostApp, UsageEntry, UsageGroup,
+    UsageQuery, UsageResult,
 };
 pub use crate::alerts::{Alert, AlertKind, AlertQuery, AlertSel, AlertSettings, Severity};
 pub use crate::ask::{AskDecision, AskRequest};
@@ -98,6 +99,12 @@ pub enum Request {
     /// Inspector (1.4.0): every remote end one app talked to in `[from, to)`.
     GetAppHistory {
         app: String,
+        from: i64,
+        to: i64,
+    },
+    /// Graph → Hosts (1.4.2): every app that talked to one remote host in `[from, to)`.
+    GetHostHistory {
+        host: String,
         from: i64,
         to: i64,
     },
@@ -186,6 +193,7 @@ impl Request {
             | GetApps { .. }
             | GetConnections { .. }
             | GetAppHistory { .. }
+            | GetHostHistory { .. }
             | GetRules
             | GetAlerts { .. }
             | GetAdapterTotals { .. }
@@ -250,6 +258,9 @@ pub enum Response {
     },
     AppHistory {
         peers: Vec<AppPeer>,
+    },
+    HostHistory {
+        apps: Vec<HostApp>,
     },
     Rules {
         state: FirewallState,

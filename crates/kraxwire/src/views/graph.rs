@@ -616,6 +616,11 @@ impl GraphView {
     /// download, upload, total and share. Click filters the graph to the app; double-click or
     /// the right-click menu opens it in the Inspector.
     fn app_table(&mut self, ui: &mut egui::Ui, be: &Backend, w: &crate::backend::Wants, h: f32) {
+        if w.side == UsageGroup::Host {
+            if let Some(host) = &w.filter.host {
+                return self.host_table(ui, be, w, host, h);
+            }
+        }
         let entries = be
             .model()
             .side_for(UsageGroup::App)
@@ -744,6 +749,260 @@ impl GraphView {
                         }
                     });
             });
+    }
+
+    /// FIG.02 on Graph → Hosts with a host selected (1.4.2): which apps talked to the host over
+    /// the graph's span, per app, protocol and remote port, with first and last seen, time with
+    /// traffic, live connections (hover for local/remote end, state, PID, who opened it) and
+    /// bytes. Click an app to filter the graph to it; double-click or the right-click menu
+    /// opens it in the Inspector.
+    fn host_table(
+        &mut self,
+        ui: &mut egui::Ui,
+        be: &Backend,
+        w: &crate::backend::Wants,
+        host: &str,
+        h: f32,
+    ) {
+        let (apps, conns, ready, hostname) = {
+            let m = be.model();
+            let ready = m
+                .host_for
+                .as_ref()
+                .is_some_and(|(hh, s, p)| hh == host && *s == w.scale && *p == w.paused_at);
+            let hostname = m
+                .side_for(UsageGroup::Host)
+                .and_then(|u| u.entries.iter().find(|e| e.key == host))
+                .and_then(|e| e.label.clone());
+            (m.host_apps.clone(), m.host_conns.clone(), ready, hostname)
+        };
+        let (span_s, span) = SCALES
+            .iter()
+            .find(|(s, _)| *s == w.scale)
+            .map(|(s, l)| (s.spec().span, l.to_uppercase()))
+            .unwrap_or_default();
+        let when = |ts: i64| {
+            if span_s <= 86_400 {
+                theme::hms(ts)
+            } else {
+                theme::date_time(ts)
+            }
+        };
+        let napps = {
+            let mut k: Vec<&str> = apps.iter().map(|a| a.app.as_str()).collect();
+            k.sort_unstable();
+            k.dedup();
+            k.len()
+        };
+        egui::Frame::new()
+            .fill(theme::PANEL)
+            .stroke(Stroke::new(1.0, theme::LINE))
+            .inner_margin(10.0)
+            .show(ui, |ui| {
+                ui.set_min_size(Vec2::new(ui.available_width(), h - 20.0));
+                ui.set_max_height(h - 20.0);
+                crate::views::panel_label(
+                    ui,
+                    "FIG.02",
+                    &format!("APPS \u{2192} HOST \u{00b7} LAST {span}"),
+                    Some(&format!("N={napps:02}")),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(host)
+                            .font(theme::mono(12.0))
+                            .color(theme::ACCENT),
+                    );
+                    if let Some(n) = &hostname {
+                        ui.label(RichText::new(n).color(theme::TEXT_SOFT));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let live = conns.len();
+                        ui.label(
+                            RichText::new(format!(
+                                "{live} LIVE CONNECTION{}",
+                                if live == 1 { "" } else { "S" }
+                            ))
+                            .font(theme::mono(10.5))
+                            .color(if live > 0 {
+                                theme::ACCENT
+                            } else {
+                                theme::TEXT_DIM
+                            }),
+                        );
+                    });
+                });
+                ui.add_space(4.0);
+                if apps.is_empty() && conns.is_empty() {
+                    let msg = if ready {
+                        "No app traffic to this host in this span"
+                    } else {
+                        "Loading\u{2026}"
+                    };
+                    ui.label(RichText::new(msg).color(theme::TEXT_SOFT));
+                    return;
+                }
+                // Live connections without stored traffic yet (opened in the last minute) get
+                // a row of their own so a new connection shows at once.
+                let mut rows = apps.clone();
+                for c in &conns {
+                    let rport = c.remote.rsplit(':').next().and_then(|p| p.parse().ok());
+                    let Some(rport) = rport else { continue };
+                    if !rows
+                        .iter()
+                        .any(|a| a.app == c.app && a.proto == c.proto && a.rport == rport)
+                    {
+                        rows.push(kraxwire_core::aggregate::HostApp {
+                            app: c.app.clone(),
+                            label: None,
+                            proto: c.proto,
+                            rport,
+                            first: 0,
+                            last: 0,
+                            active_s: 0,
+                            bytes_in: 0,
+                            bytes_out: 0,
+                        });
+                    }
+                }
+                egui::ScrollArea::both()
+                    .id_salt("graph-host-apps")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui::Grid::new("graph-host-apps-grid")
+                            .striped(true)
+                            .spacing(Vec2::new(18.0, 4.0))
+                            .show(ui, |ui| {
+                                for t in [
+                                    "APP",
+                                    "PORT",
+                                    "TYPE",
+                                    "FIRST SEEN",
+                                    "LAST SEEN",
+                                    "ACTIVE",
+                                    "LIVE",
+                                    "DOWNLOADED",
+                                    "UPLOADED",
+                                    "TOTAL",
+                                ] {
+                                    ui.label(
+                                        RichText::new(t)
+                                            .font(theme::mono(10.5))
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                }
+                                ui.end_row();
+                                for a in &rows {
+                                    self.host_row(ui, be, a, &conns, &when);
+                                    ui.end_row();
+                                }
+                            });
+                        ui.add_space(10.0);
+                    });
+            });
+    }
+
+    fn host_row(
+        &self,
+        ui: &mut egui::Ui,
+        be: &Backend,
+        a: &kraxwire_core::aggregate::HostApp,
+        conns: &[kraxwire_core::ipc::Connection],
+        when: &dyn Fn(i64) -> String,
+    ) {
+        use crate::views::inspector::{duration, proto};
+        let mono = |t: String| RichText::new(t).font(theme::mono(12.0));
+        let dash = || "\u{2013}".to_string();
+        let resp = ui
+            .horizontal(|ui| {
+                theme::app_chip(ui, &a.app, 18.0);
+                ui.add_space(4.0);
+                let name = a.label.clone().unwrap_or_else(|| theme::app_name(&a.app));
+                ui.add(egui::Label::new(name).sense(Sense::click()))
+            })
+            .inner
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!(
+                "{}\nClick: show this app on the graph \u{00b7} double-click: Inspect",
+                a.app
+            ));
+        if resp.double_clicked() {
+            be.inspect(&a.app);
+        } else if resp.clicked() {
+            let key = a.app.clone();
+            be.set_wants(|w| {
+                w.side = UsageGroup::App;
+                w.filter = GraphFilter::default();
+                w.filter.app = Some(key);
+            });
+        }
+        resp.context_menu(|ui| {
+            if ui.button("Inspect connections").clicked() {
+                be.inspect(&a.app);
+                ui.close();
+            }
+            if ui.button("Copy app path").clicked() {
+                ui.ctx().copy_text(a.app.clone());
+                ui.close();
+            }
+        });
+        ui.label(mono(format!("{} {}", proto(a.proto), a.rport)));
+        ui.label(
+            mono(
+                kraxwire_core::traffic_type::classify(a.proto, a.rport)
+                    .name()
+                    .to_string(),
+            )
+            .color(theme::TEXT_DIM),
+        );
+        let stored = a.last > 0;
+        for ts in [a.first, a.last] {
+            ui.label(mono(if stored { when(ts) } else { dash() }).color(theme::TEXT_DIM));
+        }
+        ui.label(mono(if stored { duration(a.active_s) } else { dash() }));
+        let live: Vec<&kraxwire_core::ipc::Connection> = conns
+            .iter()
+            .filter(|c| {
+                c.app == a.app
+                    && c.proto == a.proto
+                    && c.remote.rsplit(':').next() == Some(a.rport.to_string().as_str())
+            })
+            .collect();
+        if live.is_empty() {
+            ui.label(mono(dash()).color(theme::TEXT_DIM));
+        } else {
+            let tip = live
+                .iter()
+                .map(|c| {
+                    let dir = match c.direction {
+                        Some(kraxwire_core::model::Direction::Out) => "opened by this app",
+                        Some(kraxwire_core::model::Direction::In) => "opened by the host",
+                        _ => "opener unknown",
+                    };
+                    format!(
+                        "{} \u{2192} {}  {}  PID {}  ({dir})",
+                        c.local,
+                        c.remote,
+                        if c.state.is_empty() { "-" } else { &c.state },
+                        c.pid
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            use kraxwire_core::model::Direction;
+            let dir = if live.iter().all(|c| c.direction == Some(Direction::Out)) {
+                " OUT"
+            } else if live.iter().all(|c| c.direction == Some(Direction::In)) {
+                " IN"
+            } else {
+                ""
+            };
+            ui.label(mono(format!("\u{25cf} {}{dir}", live.len())).color(theme::ACCENT))
+                .on_hover_text(tip);
+        }
+        ui.label(mono(theme::bytes(a.bytes_in)).color(theme::INCOMING));
+        ui.label(mono(theme::bytes(a.bytes_out)).color(theme::OUTGOING));
+        ui.label(mono(theme::bytes(a.bytes_in + a.bytes_out)));
     }
 }
 

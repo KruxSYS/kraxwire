@@ -113,7 +113,7 @@ pub fn duration(s: i64) -> String {
     }
 }
 
-fn proto(p: Proto) -> &'static str {
+pub fn proto(p: Proto) -> &'static str {
     match p {
         Proto::Tcp => "TCP",
         Proto::Udp => "UDP",

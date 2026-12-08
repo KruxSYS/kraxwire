@@ -15,6 +15,14 @@ use eframe::egui::{
 
 use crate::theme;
 
+/// The IP of a connection's remote end: strips the port from `ip:port` / `[v6]:port`.
+pub fn remote_host(remote: &str) -> &str {
+    if let Some(rest) = remote.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or(remote);
+    }
+    remote.rsplit_once(':').map(|(ip, _)| ip).unwrap_or(remote)
+}
+
 /// Square segmented selector: mono upper-case labels, the active one cyan.
 /// Returns the index clicked this frame.
 pub fn segmented(ui: &mut egui::Ui, labels: &[&str], active: usize) -> Option<usize> {

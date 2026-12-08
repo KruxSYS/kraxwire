@@ -563,6 +563,12 @@ impl DemoService {
                     .app_history(&app, from, to)
                     .map_err(|e| err(e.to_string()))?,
             },
+            Request::GetHostHistory { host, from, to } => Response::HostHistory {
+                apps: self
+                    .db
+                    .host_history(&host, from, to)
+                    .map_err(|e| err(e.to_string()))?,
+            },
             Request::GetConnections { app } => Response::Connections {
                 connections: self
                     .connections()

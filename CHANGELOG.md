@@ -2,6 +2,18 @@
 
 All notable changes to Kraxwire. The format follows Keep a Changelog; versions are semantic.
 
+## [1.4.2] - 2026-12-08
+
+### Added
+
+- **Graph → Hosts: which app talked to the selected host.** Select a host and FIG.02 becomes
+  **APPS → HOST**: every app that connected to it over the graph's span, per protocol and
+  remote port, with traffic type, first and last seen, time with traffic, live connections
+  (`OUT` when the app opened them; hover for local and remote end, state and PID) and
+  downloaded / uploaded / total bytes. Click an app to show it on the graph, double-click or
+  right-click to open it in the Inspector. Connections opened in the last minute show at once.
+  Backed by a new read-only service request (`GetHostHistory`).
+
 ## [1.4.1] - 2026-12-07
 
 ### Changed

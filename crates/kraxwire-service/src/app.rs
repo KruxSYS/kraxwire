@@ -1338,6 +1338,12 @@ impl Handler for SvcHandler {
                     peers: inner.db.app_history(&app, from, to).map_err(db_err)?,
                 })
             }
+            Request::GetHostHistory { host, from, to } => {
+                let inner = self.shared.inner();
+                Ok(Response::HostHistory {
+                    apps: inner.db.host_history(&host, from, to).map_err(db_err)?,
+                })
+            }
             Request::GetConnections { app } => {
                 let inner = self.shared.inner();
                 let mut conns: Vec<Connection> = inner
@@ -1631,10 +1637,7 @@ impl Handler for SvcHandler {
                 }
                 if inner.rules.kill_enabled() != s.kill_switch {
                     inner.rules.set_kill_enabled(s.kill_switch);
-                    log::info!(
-                        "kill switch: {}",
-                        if s.kill_switch { "on" } else { "off" }
-                    );
+                    log::info!("kill switch: {}", if s.kill_switch { "on" } else { "off" });
                 }
                 if local_changed || gate_changed {
                     inner.rules.set_allow_local(s.allow_local);

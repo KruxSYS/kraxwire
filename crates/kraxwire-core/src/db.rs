@@ -6,8 +6,8 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use crate::aggregate::{
-    graph_points, peers_from_rows, usage_from_rows, AppPeer, GraphFilter, GraphPoint, GraphScale,
-    Tier, UsageGroup, UsageQuery, UsageResult,
+    graph_points, host_apps_from_rows, peers_from_rows, usage_from_rows, AppPeer, GraphFilter,
+    GraphPoint, GraphScale, HostApp, Tier, UsageGroup, UsageQuery, UsageResult,
 };
 use crate::alerts::{Alert, AlertKind, AlertQuery, AlertSel, Severity};
 use crate::clock::{floor_to, DAY};
@@ -609,6 +609,32 @@ impl Db {
             p.label = self.hostname(&p.host)?;
         }
         Ok(peers)
+    }
+
+    /// Graph → Hosts (1.4.2): every app that talked to `host` in `[from, to)`, per app,
+    /// protocol and remote port, with the app's display name.
+    pub fn host_history(&self, host: &str, from: i64, to: i64) -> DbResult<Vec<HostApp>> {
+        let mut rows = Vec::new();
+        for s in query_segments(from, to, &self.marks()?) {
+            let step = s.tier.step();
+            rows.extend(
+                self.tier_rows(s.tier, s.from, s.to)?
+                    .into_iter()
+                    .filter(|r| r.key.host == host)
+                    .map(|r| (r, step)),
+            );
+        }
+        let mut apps = host_apps_from_rows(rows.iter().map(|(r, s)| (r, *s)), host);
+        for a in &mut apps {
+            a.label = self
+                .conn
+                .query_row("SELECT name FROM apps WHERE path = ?1", [&a.app], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .flatten();
+        }
+        Ok(apps)
     }
 
     /// Usage summary with display labels (U1–U7).
