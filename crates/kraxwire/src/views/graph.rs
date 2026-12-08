@@ -18,6 +18,8 @@ pub struct GraphView {
     /// FIG.02 on Graph → Hosts: sort order and the sorted rows of the last fetch (1.4.3).
     host_sort: (HostCol, bool),
     host_cache: Option<HostCache>,
+    /// The host FIG.02 is waiting for and since when (keeps the old rows briefly).
+    host_wait: Option<(String, std::time::Instant)>,
 }
 
 impl Default for GraphView {
@@ -27,6 +29,7 @@ impl Default for GraphView {
             manual_max: 1024.0 * 1024.0,
             host_sort: (HostCol::Total, true),
             host_cache: None,
+            host_wait: None,
         }
     }
 }
@@ -815,8 +818,23 @@ impl GraphView {
             .map(|(s, l)| (s.spec().span, l.to_uppercase()))
             .unwrap_or_default();
         let short_time = span_s <= 86_400;
+        // While another host loads (a few ms), keep the previous rows for up to half a second
+        // instead of flashing "Loading…" (1.4.6).
+        if ready {
+            self.host_wait = None;
+        } else if self.host_wait.as_ref().is_none_or(|(h, _)| h != host) {
+            self.host_wait = Some((host.to_string(), std::time::Instant::now()));
+        }
+        let grace = self
+            .host_wait
+            .as_ref()
+            .is_some_and(|(_, t)| t.elapsed() < std::time::Duration::from_millis(500));
+        if grace {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
         let empty = HostCache::default();
-        let cache = if ready {
+        let cache = if ready || grace {
             self.host_cache.as_ref().unwrap_or(&empty)
         } else {
             &empty

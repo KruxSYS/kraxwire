@@ -620,7 +620,14 @@ impl Worker {
             }
             Tab::Graph => {
                 let key = (w.scale, w.filter.clone(), w.paused_at);
-                let stale = self.model().graph_for.as_ref() != Some(&key);
+                let (stale, new_span) = {
+                    let m = self.model();
+                    let prev = m.graph_for.as_ref();
+                    (
+                        prev != Some(&key),
+                        prev.is_none_or(|(s, _, p)| (*s, *p) != (w.scale, w.paused_at)),
+                    )
+                };
                 // A left-column switch (Apps / Traffic / Hosts) never seen yet is fetched now
                 // instead of with the next graph tick (up to 1 s later, 5 s on long scales).
                 if !stale && self.model().side_for(w.side).is_none() {
@@ -647,8 +654,11 @@ impl Worker {
                         m.graph_end = end;
                         fetched = true;
                     }
-                    if stale {
-                        // New span: the other groups' lists are out of date.
+                    if new_span {
+                        // New span: the other groups' lists are out of date. Not on a filter
+                        // change (selecting an entry): the lists do not depend on the filter,
+                        // and clearing them flashed the list empty and scrolled it back to the
+                        // top (1.4.6).
                         self.model().side.clear();
                     }
                     self.fetch_side(w, w.side, end);
@@ -1223,6 +1233,32 @@ mod tests {
             };
             assert!(worker.model().usage_matching(&q).is_some(), "{g:?} cached");
         }
+    }
+
+    /// 1.4.6: selecting an entry (a filter change) keeps the other groups' lists, so the list
+    /// neither flashes empty nor scrolls back to the top; a new scale still drops them.
+    #[test]
+    fn graph_filter_change_keeps_the_side_lists() {
+        let (mut worker, _) = demo_worker();
+        let mut w = worker.wants.lock().unwrap().clone();
+        w.tab = Tab::Graph;
+        for _ in 0..4 {
+            worker.refresh(&w);
+        }
+        assert_eq!(worker.model().side.len(), 3);
+        w.side = UsageGroup::Host;
+        w.filter.host = Some("1.1.1.1".into());
+        // Watch the pass: the side lists must never be cleared, only refreshed in place.
+        worker.model().side.retain(|(g, _)| *g != UsageGroup::Host);
+        worker.refresh(&w);
+        assert!(worker.model().side_for(UsageGroup::App).is_some());
+        assert!(worker.model().side_for(UsageGroup::TrafficType).is_some());
+        // A new scale drops them; the same pass refetches them for the new span.
+        let old_from = worker.model().side_for(UsageGroup::App).map(|u| u.from);
+        w.scale = GraphScale::Hours3;
+        worker.refresh(&w);
+        let from = worker.model().side_for(UsageGroup::App).map(|u| u.from);
+        assert!(from.is_none() || from < old_from);
     }
 
     /// Req 2: the graph page's Apps / Traffic / Hosts switch draws from data fetched ahead.

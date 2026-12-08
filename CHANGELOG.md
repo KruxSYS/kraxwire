@@ -2,6 +2,18 @@
 
 All notable changes to Kraxwire. The format follows Keep a Changelog; versions are semantic.
 
+## [1.4.6] - 2026-12-08
+
+### Fixed
+
+- **Graph tab: no flash and no jump to the top when selecting an entry.** Selecting an app,
+  traffic type or host changed the graph filter, and the GUI then threw away the Apps /
+  Traffic / Hosts lists as if the time span had changed. For a moment the list was empty (the
+  flash) and its scroll position reset to the top. The lists do not depend on the filter, so
+  they are now kept and refreshed in place; only a new scale or pause drops them.
+- Graph → Hosts: while the apps of a newly selected host load, FIG.02 keeps the previous rows
+  for up to half a second instead of flashing "Loading…".
+
 ## [1.4.5] - 2026-12-08
 
 ### Fixed
