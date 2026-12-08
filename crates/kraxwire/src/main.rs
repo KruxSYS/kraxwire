@@ -61,6 +61,9 @@ struct KraxApp {
     prev_tab: Tab,
     /// Some widget had keyboard focus last frame (Esc then only leaves that widget).
     had_focus: bool,
+    /// Width the top bar's right-hand controls (firewall badge, mode, gear, window buttons)
+    /// took last frame: the tabs pick a style that leaves them room (1.4.4).
+    controls_w: f32,
 }
 
 impl KraxApp {
@@ -104,6 +107,7 @@ impl KraxApp {
             graph_defaults_applied: false,
             prev_tab: Tab::Graph,
             had_focus: false,
+            controls_w: 360.0,
             relaunched_elevated: std::env::args().any(|a| a == backend::RELAUNCHED_ELEVATED),
         }
     }
@@ -319,14 +323,14 @@ impl KraxApp {
         idx: usize,
         label: &str,
         selected: bool,
-        compact: bool,
+        style: TabStyle,
         unread: u64,
     ) -> egui::Response {
+        let w = Self::tab_width(ui, label, style, unread);
         let label_g =
             ui.painter()
                 .layout_no_wrap(label.to_string(), theme::mono_strong(12.5), theme::TEXT);
         let idx_txt = format!("{idx:02}");
-        let idx_w = if compact { 0.0 } else { 22.0 };
         let badge_txt = (unread > 0).then(|| {
             if unread > 99 {
                 "99+".to_string()
@@ -334,40 +338,18 @@ impl KraxApp {
                 unread.to_string()
             }
         });
-        let badge_w = badge_txt
-            .as_ref()
-            .map(|t| 10.0 + 7.5 * t.len() as f32)
-            .unwrap_or(0.0);
-        let w = 14.0 + idx_w + 18.0 + 8.0 + label_g.size().x + badge_w + 14.0;
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, TOPBAR_H), Sense::click());
-        let p = ui.painter();
         let hovered = resp.hovered();
-        if selected {
-            p.rect_filled(rect, 0, theme::SELECTED);
-            p.rect_filled(
-                egui::Rect::from_min_max(
-                    Pos2::new(rect.left(), rect.bottom() - 2.0),
-                    rect.right_bottom(),
-                ),
-                0,
-                theme::ACCENT,
-            );
-        } else if hovered {
-            p.rect_stroke(
-                rect.shrink2(Vec2::new(1.0, 8.0)),
-                0,
-                Stroke::new(1.0, theme::LINE_2),
-                egui::StrokeKind::Inside,
-            );
-        }
+        top_button_bg(ui, rect, &resp, selected);
+        let p = ui.painter();
         let fg = if selected || hovered {
             theme::TEXT
         } else {
             theme::TEXT_DIM
         };
-        let mut x = rect.left() + 14.0;
+        let mut x = rect.left() + TAB_PAD;
         let cy = rect.center().y;
-        if !compact {
+        if style == TabStyle::Full {
             p.text(
                 Pos2::new(x, cy),
                 egui::Align2::LEFT_CENTER,
@@ -379,28 +361,37 @@ impl KraxApp {
                     theme::TEXT_DIM
                 },
             );
-            x += idx_w;
+            x += TAB_IDX_W;
         }
         let icon = egui::Rect::from_min_size(Pos2::new(x, cy - 8.0), Vec2::splat(16.0));
         Self::tab_icon(ui, tab, icon, if selected { theme::ACCENT } else { fg });
-        x += 18.0 + 8.0;
-        ui.painter().galley_with_override_text_color(
-            Pos2::new(x, cy - label_g.size().y / 2.0),
-            label_g.clone(),
-            fg,
-        );
-        x += label_g.size().x + 6.0;
-        if let Some(t) = badge_txt {
-            let r =
-                egui::Rect::from_min_size(Pos2::new(x, cy - 9.0), Vec2::new(badge_w - 4.0, 18.0));
-            ui.painter().rect_filled(r, 0, theme::DANGER);
-            ui.painter().text(
-                r.center(),
-                egui::Align2::CENTER_CENTER,
-                t,
-                theme::mono_strong(11.0),
-                theme::ON_DANGER,
+        x += 16.0;
+        if style != TabStyle::Icons {
+            x += 9.0;
+            ui.painter().galley_with_override_text_color(
+                Pos2::new(x, cy - label_g.size().y / 2.0),
+                label_g.clone(),
+                fg,
             );
+            x += label_g.size().x + 7.0;
+        }
+        if let Some(t) = badge_txt {
+            let g = ui
+                .painter()
+                .layout_no_wrap(t, theme::mono_strong(10.5), theme::ON_DANGER);
+            let bw = g.size().x + 8.0;
+            // Icon-only tabs carry the count as a corner badge over the icon.
+            let r = if style == TabStyle::Icons {
+                egui::Rect::from_min_size(
+                    Pos2::new(icon.right() - 5.0, cy - 15.0),
+                    Vec2::new(bw, 15.0),
+                )
+            } else {
+                egui::Rect::from_min_size(Pos2::new(x, cy - 8.5), Vec2::new(bw, 17.0))
+            };
+            ui.painter().rect_filled(r, 0, theme::DANGER);
+            ui.painter()
+                .galley(r.center() - g.size() / 2.0, g, theme::ON_DANGER);
         }
         theme::focus_ring(ui, &resp);
         let tip = match tab {
@@ -408,6 +399,40 @@ impl KraxApp {
             _ => format!("{} (Ctrl+{idx})", title_case(label)),
         };
         resp.on_hover_text(tip)
+    }
+
+    /// Width of a top-bar tab in `style` (label, number and badge measured with the fonts).
+    fn tab_width(ui: &egui::Ui, label: &str, style: TabStyle, unread: u64) -> f32 {
+        let text_w = |t: &str, f: egui::FontId| {
+            ui.fonts_mut(|fo| fo.layout_no_wrap(t.to_string(), f, theme::TEXT).size().x)
+        };
+        let badge = if unread == 0 {
+            0.0
+        } else {
+            let t = if unread > 99 {
+                "99+".to_string()
+            } else {
+                unread.to_string()
+            };
+            text_w(&t, theme::mono_strong(10.5)) + 8.0
+        };
+        match style {
+            TabStyle::Icons => TAB_PAD * 2.0 + 16.0,
+            _ => {
+                let idx = if style == TabStyle::Full {
+                    TAB_IDX_W
+                } else {
+                    0.0
+                };
+                TAB_PAD
+                    + idx
+                    + 16.0
+                    + 9.0
+                    + text_w(label, theme::mono_strong(12.5))
+                    + if badge > 0.0 { 7.0 + badge } else { 0.0 }
+                    + TAB_PAD
+            }
+        }
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
@@ -459,6 +484,20 @@ impl KraxApp {
                 Sense::click_and_drag(),
             );
             window_drag(ui.ctx(), &drag);
+            // 1.4.4: the tabs never run under the firewall badge / mode menu: the widest style
+            // that leaves room for last frame's right-hand controls (full → no numbers → icons).
+            let room = ui.available_width() - self.controls_w - 16.0;
+            let need = |st: TabStyle| -> f32 {
+                TABS.iter()
+                    .map(|(t, l)| {
+                        Self::tab_width(ui, l, st, if *t == Tab::Alerts { unread } else { 0 })
+                    })
+                    .sum()
+            };
+            let style = [TabStyle::Full, TabStyle::Compact]
+                .into_iter()
+                .find(|st| (*st != TabStyle::Full || !compact) && need(*st) <= room)
+                .unwrap_or(TabStyle::Icons);
             for (i, (tab, label)) in TABS.iter().enumerate() {
                 let r = Self::tab_button(
                     ui,
@@ -466,7 +505,7 @@ impl KraxApp {
                     i + 1,
                     label,
                     self.tab == *tab,
-                    compact,
+                    style,
                     if *tab == Tab::Alerts { unread } else { 0 },
                 );
                 if r.clicked() {
@@ -478,26 +517,9 @@ impl KraxApp {
                 window_buttons(ui);
                 ui.add_space(8.0);
                 // settings gear
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(40.0, TOPBAR_H), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(44.0, TOPBAR_H), Sense::click());
                 let on = self.tab == Tab::Settings;
-                if on {
-                    ui.painter().rect_filled(rect, 0, theme::SELECTED);
-                    ui.painter().rect_filled(
-                        egui::Rect::from_min_max(
-                            Pos2::new(rect.left(), rect.bottom() - 2.0),
-                            rect.right_bottom(),
-                        ),
-                        0,
-                        theme::ACCENT,
-                    );
-                } else if resp.hovered() {
-                    ui.painter().rect_stroke(
-                        rect.shrink2(Vec2::new(1.0, 8.0)),
-                        0,
-                        Stroke::new(1.0, theme::LINE_2),
-                        egui::StrokeKind::Inside,
-                    );
-                }
+                top_button_bg(ui, rect, &resp, on);
                 let c = if on {
                     theme::ACCENT
                 } else if resp.hovered() {
@@ -517,6 +539,11 @@ impl KraxApp {
                 }
                 ui.add_space(6.0);
                 self.firewall_control(ui, &conn, &status, can_change, compact);
+                let used = ui.min_rect().width();
+                if (used - self.controls_w).abs() > 1.0 {
+                    self.controls_w = used;
+                    ui.ctx().request_repaint();
+                }
                 // Warning badges get only the room the tabs leave (they never overlap a tab):
                 // full text, else short words, else one combined badge.
                 let paused_tip = "The graph stays live, but no traffic is stored. \
@@ -603,6 +630,10 @@ impl KraxApp {
             return;
         };
         let (enabled, mode) = (s.firewall_enabled, s.mode);
+        // 1.4.4: the badge and the mode menu are one height and read as a pair.
+        ui.spacing_mut().interact_size.y = 28.0;
+        ui.spacing_mut().button_padding = Vec2::new(10.0, 4.0);
+        ui.spacing_mut().item_spacing.x = 4.0;
         // right-to-left: the mode menu first, then the state badge to its left
         let mode_name = views::firewall::mode_name(mode);
         let btn_text = if compact {
@@ -864,30 +895,47 @@ impl KraxApp {
                     .is_some_and(|s| s.speed_units == kraxwire_core::settings::SpeedUnits::Bits),
             )
         };
-        let (dot, left) = match (&conn, &status) {
+        // 1.4.4: two lines. Line 1: service state and the current rates; line 2: firewall,
+        // rights and renderer, and the version stamp.
+        let (dot, left, left2) = match (&conn, &status) {
             (Some(Conn::Connected) | Some(Conn::Demo), Some(s)) => {
                 let demo = matches!(conn, Some(Conn::Demo));
                 (
                     if demo { theme::ACCENT } else { theme::OK },
                     format!(
-                        "{}SERVICE {} \u{00b7} UP {} \u{00b7} CAPTURE {} \u{00b7} FIREWALL {}",
+                        "{}SERVICE {} \u{00b7} UP {} \u{00b7} CAPTURE {}",
                         if demo { "DEMO BACKEND \u{00b7} " } else { "" },
                         s.service_version,
                         fmt_uptime(s.uptime_s),
                         s.capture,
-                        s.firewall
                     ),
+                    format!("FIREWALL {}", s.firewall),
                 )
             }
-            (Some(Conn::Error(e)), _) => (theme::DANGER, format!("SERVICE ERROR: {e}")),
-            (Some(Conn::ServiceNotRunning), _) => {
-                (theme::DANGER, "SERVICE NOT RUNNING".to_string())
+            (Some(Conn::Error(e)), _) => {
+                (theme::DANGER, format!("SERVICE ERROR: {e}"), String::new())
             }
+            (Some(Conn::ServiceNotRunning), _) => (
+                theme::DANGER,
+                "SERVICE NOT RUNNING".to_string(),
+                String::new(),
+            ),
             _ => (
                 theme::TEXT_DIM,
                 "CONNECTING TO THE SERVICE\u{2026}".to_string(),
+                String::new(),
             ),
         };
+        let left2 = format!(
+            "{}{} \u{00b7} RENDERER {}",
+            if left2.is_empty() {
+                String::new()
+            } else {
+                format!("{left2} \u{00b7} ")
+            },
+            if can_change { "ADMIN" } else { "READ-ONLY" },
+            self.renderer.to_uppercase()
+        );
         let tip = format!(
             "Kraxwire {} by KruxSYS\nBuild {} \u{00b7} rev {}\nRenderer: {}\n{}",
             theme::VERSION,
@@ -901,62 +949,86 @@ impl KraxApp {
             }
         );
         let f = theme::mono(11.0);
-        // Right-hand part first, so it always fits; the left part is ellipsized into the rest.
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let mut job = egui::text::LayoutJob::default();
-            let fmt = |c: Color32| egui::TextFormat {
-                font_id: f.clone(),
-                color: c,
-                extra_letter_spacing: 0.6,
-                ..Default::default()
-            };
-            job.append(
-                &format!(
-                    "KRAXWIRE {} \u{00b7} BUILD {} \u{00b7} REV {} \u{00b7} by Krux",
-                    theme::VERSION,
-                    theme::BUILD_DATE,
-                    theme::GIT_REV
-                ),
-                0.0,
-                fmt(theme::TEXT_DIM),
+        let fmt = |c: Color32| egui::TextFormat {
+            font_id: f.clone(),
+            color: c,
+            extra_letter_spacing: 0.6,
+            ..Default::default()
+        };
+        // One footer line: the right-hand part first, so it always fits; the left part is
+        // ellipsized into the rest.
+        let line = |ui: &mut egui::Ui,
+                    right: egui::text::LayoutJob,
+                    right_tip: &str,
+                    led: Option<Color32>,
+                    left: &str| {
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), STATUS_LINE_H),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    if !right.is_empty() {
+                        ui.add(egui::Label::new(right).wrap_mode(egui::TextWrapMode::Extend))
+                            .on_hover_text(right_tip);
+                    }
+                    ui.add_space(16.0);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        match led {
+                            Some(c) => crate::views::led(ui, c),
+                            None => ui.add_space(8.0),
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(left)
+                                    .font(f.clone())
+                                    .extra_letter_spacing(0.6)
+                                    .color(theme::TEXT_DIM),
+                            )
+                            .truncate()
+                            .show_tooltip_when_elided(false),
+                        )
+                        .on_hover_text(left);
+                    });
+                },
             );
-            job.append("SYS", 0.0, fmt(theme::ACCENT));
-            ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend))
-                .on_hover_text(&tip);
-            // 1.4.0: current total download / upload rate (last complete second).
-            if let Some((bi, bo)) = rates {
-                ui.add_space(16.0);
-                let mut job = egui::text::LayoutJob::default();
-                job.append(
-                    &format!("\u{2193} {}", theme::rate(bi as f64, bits)),
-                    0.0,
-                    fmt(theme::INCOMING),
-                );
-                job.append(
-                    &format!("  \u{2191} {}", theme::rate(bo as f64, bits)),
-                    0.0,
-                    fmt(theme::OUTGOING),
-                );
-                ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend))
-                    .on_hover_text("Current total download and upload rate");
-            }
-            ui.add_space(16.0);
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                crate::views::led(ui, dot);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&left)
-                            .font(f.clone())
-                            .extra_letter_spacing(0.6)
-                            .color(theme::TEXT_DIM),
-                    )
-                    .truncate()
-                    .show_tooltip_when_elided(false),
-                )
-                .on_hover_text(&left);
-            });
+        };
+        let mut rates_job = egui::text::LayoutJob::default();
+        // 1.4.0: current total download / upload rate (last complete second).
+        if let Some((bi, bo)) = rates {
+            rates_job.append(
+                &format!("\u{2193} {}", theme::rate(bi as f64, bits)),
+                0.0,
+                fmt(theme::INCOMING),
+            );
+            rates_job.append(
+                &format!("  \u{2191} {}", theme::rate(bo as f64, bits)),
+                0.0,
+                fmt(theme::OUTGOING),
+            );
+        }
+        let mut ver = egui::text::LayoutJob::default();
+        ver.append(
+            &format!(
+                "KRAXWIRE {} \u{00b7} BUILD {} \u{00b7} REV {} \u{00b7} by Krux",
+                theme::VERSION,
+                theme::BUILD_DATE,
+                theme::GIT_REV
+            ),
+            0.0,
+            fmt(theme::TEXT_DIM),
+        );
+        ver.append("SYS", 0.0, fmt(theme::ACCENT));
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            line(
+                ui,
+                rates_job,
+                "Current total download and upload rate",
+                Some(dot),
+                &left,
+            );
+            line(ui, ver, &tip, None, &left2);
         });
     }
 
@@ -999,8 +1071,51 @@ impl KraxApp {
 }
 
 const TOPBAR_H: f32 = 52.0;
+/// Top-bar tab padding and the width of the "01" number column.
+const TAB_PAD: f32 = 14.0;
+const TAB_IDX_W: f32 = 24.0;
+
+/// How the top-bar tabs are drawn: number + icon + label, icon + label, or icon only.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TabStyle {
+    Full,
+    Compact,
+    Icons,
+}
+
+/// Background of a top-bar button (tabs, gear): selected = fill + cyan underline; hover = a
+/// lighter fill + grey underline; pressed = the selected fill (1.4.4).
+fn top_button_bg(ui: &egui::Ui, rect: egui::Rect, resp: &egui::Response, selected: bool) {
+    let p = ui.painter();
+    let under = |c: Color32, h: f32| {
+        p.rect_filled(
+            egui::Rect::from_min_max(
+                Pos2::new(rect.left(), rect.bottom() - h),
+                rect.right_bottom(),
+            ),
+            0,
+            c,
+        );
+    };
+    if selected || resp.is_pointer_button_down_on() {
+        p.rect_filled(rect, 0, theme::SELECTED);
+        under(
+            if selected {
+                theme::ACCENT
+            } else {
+                theme::LINE_2
+            },
+            2.0,
+        );
+    } else if resp.hovered() {
+        p.rect_filled(rect, 0, theme::CONTROL);
+        under(theme::LINE_2, 2.0);
+    }
+}
 /// Status bar height and the body's margin.
-const STATUS_H: f32 = 26.0;
+const STATUS_H: f32 = 42.0;
+/// One line of the two-line status bar (1.4.4).
+const STATUS_LINE_H: f32 = 19.0;
 const BODY_MARGIN: f32 = 12.0;
 /// Below this window width the top bar drops the tab indices and the mode text.
 const COMPACT_W: f32 = 1360.0;
@@ -1142,9 +1257,12 @@ impl eframe::App for KraxApp {
             }
             return;
         }
-        // The live graph scrolls every second; repaint at least that often.
+        // The live graph scrolls every second; repaint at least that often there. Elsewhere the
+        // worker repaints on new data, so only a slow fallback tick is needed (1.4.4).
         ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(500));
+            .request_repaint_after(std::time::Duration::from_millis(
+                if self.tab == Tab::Graph { 500 } else { 2000 },
+            ));
         self.shortcuts(&ctx);
         let top = egui::Frame::new().fill(theme::TOPBAR).show(ui, |ui| {
             ui.set_width(ui.available_width());

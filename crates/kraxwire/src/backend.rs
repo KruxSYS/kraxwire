@@ -153,6 +153,9 @@ pub struct Model {
     pub inspect_for: Option<(String, i64)>,
     pub inspect_peers: Vec<AppPeer>,
     pub inspect_conns: Vec<Connection>,
+    /// Bumped when the Inspector data / the apps list change (views rebuild caches on change).
+    pub inspect_gen: u64,
+    pub apps_gen: u64,
     /// Graph → Hosts with a host selected (1.4.2): (host, scale, paused end) the list is for,
     /// the apps that talked to it over the graph's span and their live connections to it.
     pub host_for: Option<(String, GraphScale, Option<i64>)>,
@@ -697,7 +700,9 @@ impl Worker {
                     if let Some(Response::Apps { apps }) = self.ask(Request::GetApps {
                         include_inactive: true,
                     }) {
-                        self.model().apps = apps;
+                        let mut m = self.model();
+                        m.apps = apps;
+                        m.apps_gen += 1;
                     }
                     let q = UsageQuery {
                         from: now - 86_400,
@@ -723,7 +728,9 @@ impl Worker {
                     if let Some(Response::Apps { apps }) = self.ask(Request::GetApps {
                         include_inactive: true,
                     }) {
-                        self.model().apps = apps;
+                        let mut m = self.model();
+                        m.apps = apps;
+                        m.apps_gen += 1;
                         fetched = true;
                     }
                 }
@@ -751,11 +758,19 @@ impl Worker {
                             _ => Vec::new(),
                         };
                         let mut m = self.model();
+                        // Views rebuild their caches on a new generation: only when the data
+                        // or the target changed (1.4.4).
+                        let changed = peers.as_ref().is_some_and(|p| *p != m.inspect_peers)
+                            || conns != m.inspect_conns
+                            || m.inspect_for.as_ref() != Some(&key);
                         if let Some(p) = peers {
                             m.inspect_peers = p;
                         }
                         m.inspect_conns = conns;
                         m.inspect_for = Some(key);
+                        if changed {
+                            m.inspect_gen += 1;
+                        }
                         fetched = true;
                     }
                 }
@@ -854,10 +869,12 @@ impl Worker {
             _ => Vec::new(),
         };
         let mut m = self.model();
+        if m.host_apps != apps || m.host_conns != conns || m.host_for.as_ref() != Some(&key) {
+            m.host_gen += 1;
+        }
         m.host_apps = apps;
         m.host_conns = conns;
         m.host_for = Some(key);
-        m.host_gen += 1;
         true
     }
 

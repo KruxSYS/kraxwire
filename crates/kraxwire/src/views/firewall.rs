@@ -402,8 +402,8 @@ impl FirewallView {
                 egui::ScrollArea::vertical()
                     .id_salt("fw-list")
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for k in &keys {
+                    .show_rows(ui, theme::ROW_H, keys.len(), |ui, range| {
+                        for k in &keys[range] {
                             let info = info_of(k);
                             let rule = rule_of.get(k.as_str()).copied();
                             let sel = self.selected.as_deref() == Some(k.as_str());

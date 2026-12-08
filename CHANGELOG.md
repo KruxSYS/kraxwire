@@ -2,6 +2,37 @@
 
 All notable changes to Kraxwire. The format follows Keep a Changelog; versions are semantic.
 
+## [1.4.4] - 2026-12-08
+
+### Changed
+
+- **Top bar:** the tabs pick the widest style that leaves room for the firewall badge, mode menu
+  and window buttons (number + icon + label, icon + label, or icons only with the label as a
+  tooltip and the unread count as a corner badge), so a tab never runs under FIREWALL ON in a
+  narrow window. New button look: a lighter fill with a grey underline on hover, a pressed
+  state, the cyan underline for the current tab; the firewall badge and the mode menu are one
+  height and sit as a pair.
+- **Status bar on two lines:** service, uptime and capture with the current rates on the
+  first; firewall, rights (ADMIN / READ-ONLY) and renderer with the version stamp on the second.
+- **Inspector:** the open ports, live connections and connection history are compact striped
+  tables that scroll inside their panels; the history fills the rest of the window; right-click
+  a history row to copy its address.
+
+### Fixed
+
+- The Inspector lagged on an app with many remote ends: every frame it re-sorted the history
+  (lower-casing names and parsing addresses in each comparison) and laid out every row. The
+  history is now sorted once per refresh, only the visible rows are drawn and formatted, and
+  an unchanged refresh no longer rebuilds anything.
+
+### Performance
+
+- Only the visible rows are laid out in the Graph page's Apps / Traffic / Hosts list and app
+  table, the Usage list and the Firewall app list (thousands of hosts stay smooth); the
+  Inspector's app picker is sorted once per apps refresh instead of every frame.
+- Outside the Graph tab the window repaints on new data plus a 2 s tick instead of every
+  500 ms.
+
 ## [1.4.3] - 2026-12-08
 
 ### Changed

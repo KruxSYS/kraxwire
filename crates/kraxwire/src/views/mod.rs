@@ -620,6 +620,137 @@ pub fn in_out_bar(ui: &mut egui::Ui, width: f32, bin: u64, bout: u64, max: u64) 
     p.rect_filled(b, 0, theme::OUTGOING);
 }
 
+/// A column of [`vtable`]: header text, width (`0.0` = takes the remaining width, at least
+/// `min`), right-aligned (numbers) or left-aligned.
+pub struct VCol {
+    pub name: &'static str,
+    pub width: f32,
+    pub right: bool,
+}
+
+pub const VROW_H: f32 = 26.0;
+const VGAP: f32 = 14.0;
+
+/// A painter-drawn, virtualised table (1.4.4): a header (clickable for sorting when `sort` is
+/// `Some((column, descending))`) and only the visible rows laid out, so thousands of rows stay
+/// smooth. `cell(row, col)` returns the text and colour of a cell; it is only called for the
+/// visible rows, so formatting there is fine. `on_row(row, response)` gets each visible row's click response. Returns the header
+/// column clicked. Scrolls sideways when the columns do not fit.
+#[allow(clippy::too_many_arguments)]
+pub fn vtable<'a>(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    cols: &[VCol],
+    flex_min: f32,
+    sort: Option<(usize, bool)>,
+    rows: usize,
+    cell: impl Fn(usize, usize) -> (std::borrow::Cow<'a, str>, Color32),
+    mut on_row: impl FnMut(usize, egui::Response),
+) -> Option<usize> {
+    let fixed: f32 = cols.iter().map(|c| c.width + VGAP).sum::<f32>() + 20.0;
+    let flex = (ui.available_width() - fixed - 16.0).max(flex_min);
+    let total_w = fixed + flex;
+    let colw = |c: &VCol| if c.width == 0.0 { flex } else { c.width };
+    let font = theme::mono(12.0);
+    let mut clicked = None;
+    egui::ScrollArea::horizontal()
+        .id_salt((id_salt, "h"))
+        .max_width(ui.available_width())
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_min_width(total_w);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let (hr, _) = ui.allocate_exact_size(Vec2::new(total_w, 22.0), Sense::hover());
+                let mut x = hr.left() + 10.0;
+                for (i, c) in cols.iter().enumerate() {
+                    let cw = colw(c);
+                    let r = Rect::from_min_size(Pos2::new(x, hr.top()), Vec2::new(cw, hr.height()));
+                    x += cw + VGAP;
+                    let on = sort.is_some_and(|(s, _)| s == i);
+                    let mut color = if on { theme::ACCENT } else { theme::TEXT_DIM };
+                    let text = match sort {
+                        Some((s, desc)) if s == i => {
+                            format!("{} {}", c.name, if desc { "\u{25be}" } else { "\u{25b4}" })
+                        }
+                        _ => c.name.to_string(),
+                    };
+                    if sort.is_some() {
+                        let resp = ui
+                            .interact(r, ui.scope_id().with((id_salt, i)), Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Sort by this column (click again to reverse)");
+                        if resp.hovered() && !on {
+                            color = theme::TEXT;
+                        }
+                        if resp.clicked() {
+                            clicked = Some(i);
+                        }
+                    }
+                    let (pos, align) = if c.right {
+                        (r.right_center(), egui::Align2::RIGHT_CENTER)
+                    } else {
+                        (r.left_center(), egui::Align2::LEFT_CENTER)
+                    };
+                    ui.painter()
+                        .with_clip_rect(r)
+                        .text(pos, align, text, theme::mono(10.5), color);
+                }
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(hr.left(), hr.bottom() - 0.5),
+                        Pos2::new(hr.right(), hr.bottom() - 0.5),
+                    ],
+                    Stroke::new(1.0, theme::LINE_2),
+                );
+                egui::ScrollArea::vertical()
+                    .id_salt((id_salt, "v"))
+                    .auto_shrink([false, false])
+                    .show_rows(ui, VROW_H, rows, |ui, range| {
+                        for row in range {
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::new(total_w, VROW_H), Sense::hover());
+                            let resp = ui.interact(
+                                rect,
+                                ui.scope_id().with((id_salt, "row", row)),
+                                Sense::click(),
+                            );
+                            let p = ui.painter();
+                            if resp.hovered() {
+                                p.rect_filled(rect, 0, theme::CONTROL);
+                            } else if row % 2 == 1 {
+                                p.rect_filled(rect, 0, theme::LINE.gamma_multiply(0.35));
+                            }
+                            let mut x = rect.left() + 10.0;
+                            for (i, c) in cols.iter().enumerate() {
+                                let cw = colw(c);
+                                let r = Rect::from_min_size(
+                                    Pos2::new(x, rect.top()),
+                                    Vec2::new(cw, rect.height()),
+                                );
+                                x += cw + VGAP;
+                                let (t, col) = cell(row, i);
+                                let (pos, align) = if c.right {
+                                    (r.right_center(), egui::Align2::RIGHT_CENTER)
+                                } else {
+                                    (r.left_center(), egui::Align2::LEFT_CENTER)
+                                };
+                                p.with_clip_rect(r.intersect(ui.clip_rect())).text(
+                                    pos,
+                                    align,
+                                    t,
+                                    font.clone(),
+                                    col,
+                                );
+                            }
+                            on_row(row, resp);
+                        }
+                    });
+            });
+        });
+    clicked
+}
+
 #[cfg(test)]
 mod tests {
     /// The theme lives in one place: views, popups and the window shell use the named tokens

@@ -299,8 +299,8 @@ impl UsageView {
         egui::ScrollArea::vertical()
             .id_salt("usage-list")
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for e in &u.entries {
+            .show_rows(ui, theme::ROW_H, u.entries.len(), |ui, range| {
+                for e in &u.entries[range] {
                     let row = crate::views::list_row(
                         ui,
                         ui.scope_id().with(("usage-row", &e.key)),

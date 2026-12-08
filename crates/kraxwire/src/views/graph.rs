@@ -189,10 +189,8 @@ impl GraphView {
             .inner_margin(egui::Margin::symmetric(0, 4))
             .show(ui, |ui| {
                 ui.set_min_height(ui.available_height());
-                egui::ScrollArea::vertical()
-                    .id_salt("graph-filter")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                {
+                    {
                         let total: u64 = entries.iter().map(|e| e.bytes_in + e.bytes_out).sum();
                         let all_on = selected_key.is_none() && net == NetFilter::Both;
                         if self
@@ -219,44 +217,59 @@ impl GraphView {
                             }
                             ui.separator();
                         }
-                        for e in &entries {
-                            let label = match w.side {
-                                UsageGroup::App => theme::app_name(&e.key),
-                                _ => e.label.clone().unwrap_or_else(|| e.key.clone()),
-                            };
-                            let on = selected_key.as_deref() == Some(e.key.as_str());
-                            let chip = (w.side == UsageGroup::App).then_some(e.key.as_str());
-                            let resp =
-                                self.filter_row(ui, chip, &label, e.bytes_in + e.bytes_out, on);
-                            if w.side == UsageGroup::App {
-                                if resp.double_clicked() {
-                                    be.inspect(&e.key);
-                                }
-                                resp.context_menu(|ui| {
-                                    if ui.button("Inspect connections").clicked() {
-                                        be.inspect(&e.key);
-                                        ui.close();
-                                    }
-                                });
-                            }
-                            if resp.clicked() && !resp.double_clicked() {
-                                let key = e.key.clone();
-                                let side = w.side;
-                                be.set_wants(|w| {
-                                    w.filter = GraphFilter::default();
-                                    if !on {
-                                        match side {
-                                            UsageGroup::App => w.filter.app = Some(key),
-                                            UsageGroup::Host => w.filter.host = Some(key),
-                                            UsageGroup::TrafficType => {
-                                                w.filter.traffic_type = TrafficType::from_name(&key)
-                                            }
+                        // 1.4.4: the "All" (and Internet / Local) rows stay pinned; only the
+                        // visible entries are laid out (thousands of hosts stay smooth).
+                        egui::ScrollArea::vertical()
+                            .id_salt("graph-filter")
+                            .auto_shrink([false, false])
+                            .show_rows(ui, theme::ROW_H, entries.len(), |ui, range| {
+                                for e in &entries[range] {
+                                    let label = match w.side {
+                                        UsageGroup::App => theme::app_name(&e.key),
+                                        _ => e.label.clone().unwrap_or_else(|| e.key.clone()),
+                                    };
+                                    let on = selected_key.as_deref() == Some(e.key.as_str());
+                                    let chip =
+                                        (w.side == UsageGroup::App).then_some(e.key.as_str());
+                                    let resp = self.filter_row(
+                                        ui,
+                                        chip,
+                                        &label,
+                                        e.bytes_in + e.bytes_out,
+                                        on,
+                                    );
+                                    if w.side == UsageGroup::App {
+                                        if resp.double_clicked() {
+                                            be.inspect(&e.key);
                                         }
+                                        resp.context_menu(|ui| {
+                                            if ui.button("Inspect connections").clicked() {
+                                                be.inspect(&e.key);
+                                                ui.close();
+                                            }
+                                        });
                                     }
-                                });
-                            }
-                        }
-                    });
+                                    if resp.clicked() && !resp.double_clicked() {
+                                        let key = e.key.clone();
+                                        let side = w.side;
+                                        be.set_wants(|w| {
+                                            w.filter = GraphFilter::default();
+                                            if !on {
+                                                match side {
+                                                    UsageGroup::App => w.filter.app = Some(key),
+                                                    UsageGroup::Host => w.filter.host = Some(key),
+                                                    UsageGroup::TrafficType => {
+                                                        w.filter.traffic_type =
+                                                            TrafficType::from_name(&key)
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    }
+                                }
+                            });
+                    }
+                }
             });
     }
 
@@ -682,8 +695,8 @@ impl GraphView {
                 egui::ScrollArea::vertical()
                     .id_salt("graph-apps")
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for e in &entries {
+                    .show_rows(ui, theme::ROW_H, entries.len(), |ui, range| {
+                        for e in &entries[range] {
                             let on = w.filter.app.as_deref() == Some(e.key.as_str());
                             let id = ui.scope_id().with(("fig02", &e.key));
                             let t = e.bytes_in + e.bytes_out;
@@ -874,6 +887,7 @@ impl GraphView {
                 let colw = |c: HostCol| if c == HostCol::App { app_w } else { width(c) };
                 egui::ScrollArea::horizontal()
                     .id_salt("graph-host-h")
+                    .max_width(ui.available_width())
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_min_width(total_w);
