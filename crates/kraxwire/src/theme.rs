@@ -424,6 +424,12 @@ pub fn date_time(ts: i64) -> String {
 /// A square chip with the app's initial, the stand-in for app icons.
 pub fn app_chip(ui: &mut egui::Ui, key: &str, size: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    app_chip_at(ui, rect, key);
+}
+
+/// [`app_chip`] painted into `rect` (no layout; for painter-drawn tables).
+pub fn app_chip_at(ui: &egui::Ui, rect: egui::Rect, key: &str) {
+    let size = rect.height();
     if let Some(tex) = crate::icons::texture(ui.ctx(), key) {
         ui.painter().image(
             tex.id(),

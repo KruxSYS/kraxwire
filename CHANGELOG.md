@@ -2,6 +2,21 @@
 
 All notable changes to Kraxwire. The format follows Keep a Changelog; versions are semantic.
 
+## [1.4.3] - 2026-12-08
+
+### Changed
+
+- **Graph → Hosts, FIG.02 (APPS → HOST):** click any column header to sort by it (again to
+  reverse; text columns start A→Z, numbers and times largest/newest first; default by total).
+  Compact striped rows with aligned columns, right-aligned byte columns, a row count next to
+  the live-connection count, and "Copy app path" in the right-click menu.
+
+### Fixed
+
+- FIG.02 on Graph → Hosts lagged with many entries: it laid out every row each frame and
+  matched every row against every live connection. Only the visible rows are drawn now, and
+  rows are matched and sorted once per refresh.
+
 ## [1.4.2] - 2026-12-08
 
 ### Added

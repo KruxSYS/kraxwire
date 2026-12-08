@@ -158,6 +158,8 @@ pub struct Model {
     pub host_for: Option<(String, GraphScale, Option<i64>)>,
     pub host_apps: Vec<HostApp>,
     pub host_conns: Vec<Connection>,
+    /// Bumped on every host fetch, so the view rebuilds its sorted rows only on new data.
+    pub host_gen: u64,
     /// A tab a view asked to switch to (the window switches on the next frame).
     pub nav: Option<Tab>,
 }
@@ -855,6 +857,7 @@ impl Worker {
         m.host_apps = apps;
         m.host_conns = conns;
         m.host_for = Some(key);
+        m.host_gen += 1;
         true
     }
 
